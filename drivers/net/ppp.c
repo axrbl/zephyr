@@ -27,10 +27,11 @@ LOG_MODULE_REGISTER(net_ppp, LOG_LEVEL);
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_core.h>
-#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/sys/buf_ring.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/random/random.h>
+#include <string.h>
 #include <zephyr/net/ethernet.h>
 #include <zephyr/net/capture.h>
 
@@ -99,7 +100,7 @@ struct ppp_driver_context {
 	atomic_t modem_init_done;
 
 	/* Incoming data is routed via ring buffer */
-	struct ring_buf rx_ringbuf;
+	struct buf_ring rx_ringbuf;
 	uint8_t rx_buf[CONFIG_NET_PPP_RINGBUF_SIZE];
 
 	/* ISR function callback worker */
@@ -174,7 +175,24 @@ static void uart_callback(const struct device *dev,
 
 		LOG_DBG("Received data %d bytes", len);
 
-		ret = ring_buf_put(&context->rx_ringbuf, p, len);
+		/* Copy into the ring buffer (claim + memcpy, wrap-aware) */
+		ret = 0;
+		while (ret < len) {
+			uint8_t *d1, *d2;
+			uint32_t s1, s2, n;
+
+			n = buf_ring_put_claim(&context->rx_ringbuf, len - ret,
+					       &d1, &s1, &d2, &s2);
+			if (n == 0u) {
+				break;
+			}
+			memcpy(d1, p + ret, s1);
+			if (n == 2u) {
+				memcpy(d2, p + ret + s1, s2);
+			}
+			buf_ring_put_finish(&context->rx_ringbuf, s1 + s2);
+			ret += s1 + s2;
+		}
 		if (ret < evt->data.rx.len) {
 			LOG_WRN("Rx buffer doesn't have enough space. "
 				"Bytes pending: %d, written only: %d. "
@@ -191,7 +209,7 @@ static void uart_callback(const struct device *dev,
 			}
 		}
 
-		space_left = ring_buf_space_get(&context->rx_ringbuf);
+		space_left = buf_ring_space_get(&context->rx_ringbuf);
 		if (!rx_retry_pending && space_left < (sizeof(context->rx_buf) / 8)) {
 			/* Not much room left in buffer after a write to ring buffer.
 			 * We submit a work, but enable flow ctrl also
@@ -275,7 +293,7 @@ static void uart_recovery(struct k_work *work)
 		CONTAINER_OF(dwork, struct ppp_driver_context, uart_recovery_work);
 	int ret;
 
-	ret = ring_buf_space_get(&ppp->rx_ringbuf);
+	ret = buf_ring_space_get(&ppp->rx_ringbuf);
 	if (ret >= (sizeof(ppp->rx_buf) / 2)) {
 		ret = ppp_async_uart_rx_enable(ppp);
 		if (ret) {
@@ -915,7 +933,7 @@ static int ppp_consume_ringbuf(struct ppp_driver_context *ppp)
 	uint8_t *data;
 	size_t len, tmp;
 
-	len = ring_buf_get_ptr(&ppp->rx_ringbuf, &data, 0);
+	len = buf_ring_read(&ppp->rx_ringbuf, &data);
 	if (len == 0) {
 		LOG_DBG("Ringbuf %p is empty!", &ppp->rx_ringbuf);
 		return 0;
@@ -937,7 +955,7 @@ static int ppp_consume_ringbuf(struct ppp_driver_context *ppp)
 		}
 	} while (--tmp);
 
-	ring_buf_consume(&ppp->rx_ringbuf, len);
+	buf_ring_get_finish(&ppp->rx_ringbuf, len);
 
 	return -EAGAIN;
 }
@@ -961,7 +979,7 @@ static int ppp_driver_init(const struct device *dev)
 	LOG_DBG("[%p] dev %p", ppp, dev);
 
 #if !defined(CONFIG_NET_TEST)
-	ring_buf_init(&ppp->rx_ringbuf, sizeof(ppp->rx_buf), ppp->rx_buf);
+	buf_ring_split_init(&ppp->rx_ringbuf, ppp->rx_buf, sizeof(ppp->rx_buf));
 	k_work_init(&ppp->cb_work, ppp_isr_cb_work);
 
 	k_work_queue_start(&ppp->cb_workq, ppp_workq,
@@ -1073,7 +1091,7 @@ static void ppp_uart_flush(const struct device *dev)
 static void ppp_uart_isr(const struct device *uart, void *user_data)
 {
 	struct ppp_driver_context *context = user_data;
-	int rx = 0, ret;
+	int rx;
 
 	/* get all of the data off UART as fast as we can */
 	uart_irq_update(uart);
@@ -1083,18 +1101,24 @@ static void ppp_uart_isr(const struct device *uart, void *user_data)
 	}
 
 	while (true) {
-		rx = uart_fifo_read(uart, context->buf, sizeof(context->buf));
+		uint8_t *dst, *seg2;
+		uint32_t s1, s2;
+
+		/* Zero-copy: claim contiguous space and let the UART write
+		 * directly into the ring buffer (first segment only).
+		 */
+		if (buf_ring_put_claim(&context->rx_ringbuf, sizeof(context->buf),
+				       &dst, &s1, &seg2, &s2) == 0u) {
+			LOG_ERR("Rx buffer doesn't have enough space.");
+			return;
+		}
+
+		rx = uart_fifo_read(uart, dst, s1);
 		if (rx <= 0) {
 			return;
 		}
 
-		ret = ring_buf_put(&context->rx_ringbuf, context->buf, rx);
-		if (ret < rx) {
-			LOG_ERR("Rx buffer doesn't have enough space. "
-				"Bytes pending: %d, written: %d",
-				rx, ret);
-			return;
-		}
+		buf_ring_put_finish(&context->rx_ringbuf, rx);
 
 		k_work_submit_to_queue(&context->cb_workq, &context->cb_work);
 	}
