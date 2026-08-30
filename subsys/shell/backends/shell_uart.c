@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/sys/buf_ring.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/mgmt/mcumgr/transport/smp_shell.h>
 #include <zephyr/shell/shell_uart.h>
@@ -14,9 +14,57 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/net_buf.h>
 #include <zephyr/pm/device_runtime.h>
+#include <string.h>
 
 #define LOG_MODULE_NAME shell_uart
 LOG_MODULE_REGISTER(shell_uart);
+
+/* Copy-based put/get over a buf_ring in stream mode (drop-in for the
+ * old ring_buf_put/ring_buf_get semantics), wrap-aware.
+ */
+static uint32_t shell_uart_copy_put(struct buf_ring *rb, const void *src,
+				    uint32_t len)
+{
+	uint32_t total = 0;
+
+	while (total < len) {
+		uint8_t *d1, *d2;
+		uint32_t s1, s2, n;
+
+		n = buf_ring_put_claim(rb, len - total, &d1, &s1, &d2, &s2);
+		if (n == 0u) {
+			break;
+		}
+		memcpy(d1, (const uint8_t *)src + total, s1);
+		if (n == 2u) {
+			memcpy(d2, (const uint8_t *)src + total + s1, s2);
+		}
+		buf_ring_put_finish(rb, s1 + s2);
+		total += s1 + s2;
+	}
+	return total;
+}
+
+static uint32_t shell_uart_copy_get(struct buf_ring *rb, void *dst,
+				    uint32_t len)
+{
+	uint32_t total = 0;
+
+	while (total < len) {
+		uint8_t *src;
+		uint32_t avail = buf_ring_read(rb, &src);
+		uint32_t n;
+
+		if (avail == 0u) {
+			break;
+		}
+		n = MIN(avail, len - total);
+		memcpy((uint8_t *)dst + total, src, n);
+		buf_ring_get_finish(rb, n);
+		total += n;
+	}
+	return total;
+}
 
 #ifdef CONFIG_SHELL_BACKEND_SERIAL_RX_POLL_PERIOD
 #define RX_POLL_PERIOD K_MSEC(CONFIG_SHELL_BACKEND_SERIAL_RX_POLL_PERIOD)
@@ -103,7 +151,7 @@ static void uart_rx_handle(const struct device *dev, struct shell_uart_int_drive
 {
 	int rc;
 	uint8_t *data;
-	uint32_t len;
+	uint32_t len = 0;
 	uint32_t rd_len;
 	bool new_data = false;
 #ifdef CONFIG_MCUMGR_TRANSPORT_SHELL
@@ -111,9 +159,14 @@ static void uart_rx_handle(const struct device *dev, struct shell_uart_int_drive
 #endif
 
 	do {
-		len = ring_buf_put_ptr(&sh_uart->rx_ringbuf, &data, 0);
+		uint8_t *seg2;
+		uint32_t s2;
 
-		if (len > 0) {
+		/* Claim contiguous space (first segment; a second segment at
+		 * the wrap point is claimed again next round).
+		 */
+		if (buf_ring_put_claim(&sh_uart->rx_ringbuf, UINT32_MAX,
+				       &data, &len, &seg2, &s2) > 0u) {
 			rc = uart_fifo_read(dev, data, len);
 			__ASSERT_NO_MSG(rc >= 0);
 			rd_len = (rc >= 0) ? (uint32_t)rc : 0;
@@ -139,7 +192,7 @@ static void uart_rx_handle(const struct device *dev, struct shell_uart_int_drive
 				}
 			}
 #endif /* CONFIG_MCUMGR_TRANSPORT_SHELL */
-			ring_buf_commit(&sh_uart->rx_ringbuf, rd_len);
+			buf_ring_put_finish(&sh_uart->rx_ringbuf, rd_len);
 		} else {
 			uint8_t dummy;
 
@@ -210,12 +263,12 @@ static void uart_tx_handle(const struct device *dev, struct shell_uart_int_drive
 		return;
 	}
 
-	len = ring_buf_get_ptr(&sh_uart->tx_ringbuf, &data, 0);
+	len = buf_ring_read(&sh_uart->tx_ringbuf, &data);
 	if (len) {
 		rc = uart_fifo_fill(dev, data, len);
 		__ASSERT_NO_MSG(rc >= 0);
 		len = (rc >= 0) ? (uint32_t)rc : 0;
-		ring_buf_consume(&sh_uart->tx_ringbuf, len);
+		buf_ring_get_finish(&sh_uart->tx_ringbuf, len);
 	} else {
 		uart_irq_tx_disable(dev);
 		atomic_set(&sh_uart->tx_busy, 0);
@@ -243,10 +296,10 @@ static void irq_init(struct shell_uart_int_driven *sh_uart)
 {
 	const struct device *dev = sh_uart->common.dev;
 
-	ring_buf_init(&sh_uart->rx_ringbuf, CONFIG_SHELL_BACKEND_SERIAL_RX_RING_BUFFER_SIZE,
-		      sh_uart->rx_buf);
-	ring_buf_init(&sh_uart->tx_ringbuf, CONFIG_SHELL_BACKEND_SERIAL_TX_RING_BUFFER_SIZE,
-		      sh_uart->tx_buf);
+	buf_ring_split_init(&sh_uart->rx_ringbuf, sh_uart->rx_buf,
+			    CONFIG_SHELL_BACKEND_SERIAL_RX_RING_BUFFER_SIZE);
+	buf_ring_split_init(&sh_uart->tx_ringbuf, sh_uart->tx_buf,
+			    CONFIG_SHELL_BACKEND_SERIAL_TX_RING_BUFFER_SIZE);
 	sh_uart->tx_busy = 0;
 	uart_irq_callback_user_data_set(dev, uart_callback, (void *)sh_uart);
 	uart_irq_rx_enable(dev);
@@ -291,9 +344,16 @@ static void polling_rx_timeout_handler(struct k_timer *timer)
 	uint8_t c;
 	struct shell_uart_polling *sh_uart = k_timer_user_data_get(timer);
 
-	while ((ring_buf_space_get(&sh_uart->rx_ringbuf) > 0) &&
+	while ((buf_ring_space_get(&sh_uart->rx_ringbuf) > 0) &&
 	       (uart_poll_in(sh_uart->common.dev, &c) == 0)) {
-		ring_buf_put(&sh_uart->rx_ringbuf, &c, 1);
+		uint8_t *d1, *d2;
+		uint32_t s1, s2;
+
+		if (buf_ring_put_claim(&sh_uart->rx_ringbuf, 1, &d1, &s1, &d2, &s2) == 0u) {
+			break;
+		}
+		*d1 = c;
+		buf_ring_put_finish(&sh_uart->rx_ringbuf, 1);
 		sh_uart->common.handler(SHELL_TRANSPORT_EVT_RX_RDY, sh_uart->common.context);
 	}
 }
@@ -304,8 +364,8 @@ static void polling_init(struct shell_uart_polling *sh_uart)
 	k_timer_user_data_set(&sh_uart->rx_timer, (void *)sh_uart);
 	k_timer_start(&sh_uart->rx_timer, RX_POLL_PERIOD, RX_POLL_PERIOD);
 
-	ring_buf_init(&sh_uart->rx_ringbuf, CONFIG_SHELL_BACKEND_SERIAL_RX_RING_BUFFER_SIZE,
-		      sh_uart->rx_buf);
+	buf_ring_split_init(&sh_uart->rx_ringbuf, sh_uart->rx_buf,
+			    CONFIG_SHELL_BACKEND_SERIAL_RX_RING_BUFFER_SIZE);
 }
 
 static int init(const struct shell_transport *transport,
@@ -411,7 +471,7 @@ static int polling_write(struct shell_uart_common *sh_uart,
 static int irq_write(struct shell_uart_int_driven *sh_uart,
 		 const void *data, size_t length, size_t *cnt)
 {
-	*cnt = ring_buf_put(&sh_uart->tx_ringbuf, data, length);
+	*cnt = shell_uart_copy_put(&sh_uart->tx_ringbuf, data, length);
 
 	if (atomic_set(&sh_uart->tx_busy, 1) == 0) {
 		uart_irq_tx_enable(sh_uart->common.dev);
@@ -456,7 +516,7 @@ static int write_uart(const struct shell_transport *transport,
 static int irq_read(struct shell_uart_int_driven *sh_uart,
 		    void *data, size_t length, size_t *cnt)
 {
-	*cnt = ring_buf_get(&sh_uart->rx_ringbuf, data, length);
+	*cnt = shell_uart_copy_get(&sh_uart->rx_ringbuf, data, length);
 
 	return 0;
 }
@@ -464,7 +524,7 @@ static int irq_read(struct shell_uart_int_driven *sh_uart,
 static int polling_read(struct shell_uart_polling *sh_uart,
 			void *data, size_t length, size_t *cnt)
 {
-	*cnt = ring_buf_get(&sh_uart->rx_ringbuf, data, length);
+	*cnt = shell_uart_copy_get(&sh_uart->rx_ringbuf, data, length);
 
 	return 0;
 }
