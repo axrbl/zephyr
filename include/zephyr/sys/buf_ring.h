@@ -489,12 +489,40 @@ BUF_RING_INLINE void buf_ring_get_finish(struct buf_ring *rb, uint32_t n)
 	rb->out.off[sel] += n;
 }
 
+/**
+ * @brief Initialize a buf_ring in stream mode, splitting an arbitrary
+ * buffer size into two power-of-two blocks (largest power of two +
+ * largest power-of-two remainder).
+ *
+ * A non power-of-two size leaves a small split waste; this is the
+ * price for division-free operation and never-splitting block writes.
+ *
+ * @param rb Instance.
+ * @param buf Contiguous buffer of @p size bytes.
+ * @param size Buffer size; must be >= 2.
+ *
+ * @retval 0 on success.
+ */
+BUF_RING_INLINE int buf_ring_split_init(struct buf_ring *rb, uint8_t *buf,
+					uint32_t size)
+{
+	uint32_t ping = 1u << (31u - (uint32_t)__builtin_clz(size));
+	uint32_t rest = size - ping;
+	uint32_t pong = rest ? 1u << (31u - (uint32_t)__builtin_clz(rest))
+			     : ping >> 1;
+
+	BUF_RING_ASSERT(size >= 2u);
+	return buf_ring_init(rb, buf, ping, pong, 0, 0);
+}
+
 #else /* CONFIG_BUF_RING_OUTOFLINE: declarations only, definitions in buf_ring.c */
 
 extern uint32_t buf_ring_round_up(uint32_t v, uint32_t align);
 extern int buf_ring_init(struct buf_ring *rb, uint8_t *buf,
 			 uint32_t ping_size, uint32_t pong_size,
 			 uint32_t tail, uint32_t align);
+extern int buf_ring_split_init(struct buf_ring *rb, uint8_t *buf,
+			       uint32_t size);
 extern uint64_t buf_ring_cursor_pos(const struct buf_ring *rb,
 				    const struct buf_ring_cursor *c);
 extern uint32_t buf_ring_size_get(const struct buf_ring *rb);

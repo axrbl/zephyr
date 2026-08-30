@@ -6600,7 +6600,7 @@ Utilities:
 buf_ring:
   status: maintained
   maintainers:
-    - bing-li # TODO: replace with the actual GitHub handle before upstreaming
+    - axrbl
   files:
     - include/zephyr/sys/buf_ring.h
     - lib/utils/buf_ring.c

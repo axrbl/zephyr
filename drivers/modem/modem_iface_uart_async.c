@@ -52,9 +52,9 @@ static void iface_uart_async_callback(const struct device *dev,
 		break;
 	case UART_RX_RDY:
 		/* Place received data on the ring buffer */
-		written = ring_buf_put(&data->rx_rb,
-				       evt->data.rx.buf + evt->data.rx.offset,
-				       evt->data.rx.len);
+		written = buf_ring_copy_put(&data->rx_rb,
+					    evt->data.rx.buf + evt->data.rx.offset,
+					    evt->data.rx.len);
 		if (written != evt->data.rx.len) {
 			LOG_WRN("Received bytes dropped from ring buf");
 		}
@@ -97,7 +97,7 @@ static int modem_iface_uart_async_read(struct modem_iface *iface,
 
 	/* Pull data off the ring buffer */
 	data = iface->iface_data;
-	*bytes_read = ring_buf_get(&data->rx_rb, buf, size);
+	*bytes_read = buf_ring_copy_get(&data->rx_rb, buf, (uint32_t)size);
 	return 0;
 }
 
@@ -176,7 +176,8 @@ int modem_iface_uart_init(struct modem_iface *iface, struct modem_iface_uart_dat
 	iface->read = modem_iface_uart_async_read;
 	iface->write = modem_iface_uart_async_write;
 
-	ring_buf_init(&data->rx_rb, config->rx_rb_buf_len, config->rx_rb_buf);
+	buf_ring_split_init(&data->rx_rb, (uint8_t *)config->rx_rb_buf,
+			    config->rx_rb_buf_len);
 	k_sem_init(&data->rx_sem, 0, 1);
 	k_sem_init(&data->tx_sem, 0, 1);
 

@@ -33,24 +33,6 @@ struct uart_bridge_data {
 	struct uart_bridge_peer_data peer[2];
 };
 
-/*
- * buf_ring needs two power-of-two blocks (stream mode: T = 0). Split an
- * arbitrary buffer size into the largest power of two plus the largest
- * power-of-two remainder; the (small) waste is the price for division
- * free operation and never-splitting block writes.
- */
-static void buf_ring_split_init(struct buf_ring *br, uint8_t *buf,
-				uint32_t size)
-{
-	uint32_t ping = 1u << (31u - (uint32_t)__builtin_clz(size));
-	uint32_t rest = size - ping;
-	uint32_t pong = rest ? 1u << (31u - (uint32_t)__builtin_clz(rest))
-			     : ping >> 1;
-
-	__ASSERT(size >= 2, "buffer too small");
-	buf_ring_init(br, buf, ping, pong, 0, 0);
-}
-
 static const struct device *uart_bridge_get_peer(const struct device *dev,
 						 const struct device *bridge_dev)
 {

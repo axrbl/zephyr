@@ -73,8 +73,14 @@ static void modem_iface_uart_isr(const struct device *uart_dev,
 	data = (struct modem_iface_uart_data *)(ctx->iface.iface_data);
 	/* get all of the data off UART as fast as we can */
 	while (true) {
-		partial_size = ring_buf_put_ptr(&data->rx_rb, &dst, 0);
-		if (!partial_size) {
+		uint8_t *seg2;
+		uint32_t seg2_len;
+
+		/* Claim contiguous write space (first segment only; a second
+		 * segment at the wrap point is claimed again next round).
+		 */
+		if (buf_ring_put_claim(&data->rx_rb, UINT32_MAX,
+				       &dst, &partial_size, &seg2, &seg2_len) == 0u) {
 			if (data->hw_flow_control) {
 				uart_irq_rx_disable(ctx->iface.dev);
 			} else {
@@ -88,7 +94,7 @@ static void modem_iface_uart_isr(const struct device *uart_dev,
 		if (rx <= 0) {
 			break;
 		}
-		ring_buf_commit(&data->rx_rb, rx);
+		buf_ring_put_finish(&data->rx_rb, rx);
 		total_size += rx;
 	}
 
@@ -112,7 +118,7 @@ static int modem_iface_uart_read(struct modem_iface *iface,
 	}
 
 	data = (struct modem_iface_uart_data *)(iface->iface_data);
-	*bytes_read = ring_buf_get(&data->rx_rb, buf, size);
+	*bytes_read = buf_ring_copy_get(&data->rx_rb, buf, (uint32_t)size);
 
 	if (data->hw_flow_control && *bytes_read == 0) {
 		uart_irq_rx_enable(iface->dev);
@@ -186,7 +192,8 @@ int modem_iface_uart_init(struct modem_iface *iface, struct modem_iface_uart_dat
 	iface->read = modem_iface_uart_read;
 	iface->write = modem_iface_uart_write;
 
-	ring_buf_init(&data->rx_rb, config->rx_rb_buf_len, config->rx_rb_buf);
+	buf_ring_split_init(&data->rx_rb, (uint8_t *)config->rx_rb_buf,
+			    config->rx_rb_buf_len);
 	k_sem_init(&data->rx_sem, 0, 1);
 
 	/* Configure hardware flow control */

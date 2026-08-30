@@ -735,6 +735,19 @@ New APIs and options
 
 * Utilities
 
+  * :abbr:`buf_ring` ping-pong block/stream ring buffer
+
+    * :c:struct:`buf_ring`
+    * :c:func:`buf_ring_init`
+    * :c:func:`buf_ring_split_init`
+    * :c:func:`buf_ring_alloc`
+    * :c:func:`buf_ring_commit`
+    * :c:func:`buf_ring_read`
+    * :c:func:`buf_ring_release`
+    * :c:func:`buf_ring_put_claim`
+    * :c:func:`buf_ring_put_finish`
+    * :c:func:`buf_ring_get_finish`
+
   * :abbr:`COBS (Consistent Overhead Byte Stuffing)` streaming support
 
     * :c:struct:`cobs_decoder`
