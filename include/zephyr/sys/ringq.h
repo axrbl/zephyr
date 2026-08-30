@@ -39,25 +39,11 @@ struct sys_ringq {
 
 /** @cond INTERNAL_HIDDEN */
 
-/*
- * Split a byte size into two power-of-two stream-mode blocks
- * (ping = largest power of two, pong = largest power-of-two
- * remainder). Constant-expression safe: the clz of a zero remainder
- * is guarded by a ternary so the unselected branch is not evaluated.
- * A size that is not the sum of two powers of two leaves a small
- * split waste (<= pong - 1 bytes).
- */
-#define SYS_RINGQ_PING(size) (1u << (31u - (uint32_t)__builtin_clz(size)))
-#define SYS_RINGQ_PONG(size)						\
-	((size) == SYS_RINGQ_PING(size) ?				\
-	 (SYS_RINGQ_PING(size) >> 1) :					\
-	 (1u << (31u - (uint32_t)__builtin_clz((size) - SYS_RINGQ_PING(size)))))
-
 #define SYS_RINGQ_INIT(buf, item_sz, item_capacity)				\
 {										\
 	.br = BUF_RING_STREAM_INIT((buf),					\
-		SYS_RINGQ_PING((item_sz) * (item_capacity)),			\
-		SYS_RINGQ_PONG((item_sz) * (item_capacity))),			\
+		BUF_RING_SPLIT_PING((item_sz) * (item_capacity)),			\
+		BUF_RING_SPLIT_PONG((item_sz) * (item_capacity))),			\
 	.item_size = (item_sz),							\
 }
 

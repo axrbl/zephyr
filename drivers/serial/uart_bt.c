@@ -6,8 +6,55 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/uart.h>
-#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/sys/buf_ring.h>
 #include <zephyr/sys/atomic.h>
+
+/* Copy-based put/get over a buf_ring in stream mode (drop-in for the
+ * old ring_buf_put/ring_buf_get semantics), wrap-aware.
+ */
+static uint32_t uart_bt_copy_put(struct buf_ring *rb, const void *src,
+				 uint32_t len)
+{
+	uint32_t total = 0;
+
+	while (total < len) {
+		uint8_t *d1, *d2;
+		uint32_t s1, s2, n;
+
+		n = buf_ring_put_claim(rb, len - total, &d1, &s1, &d2, &s2);
+		if (n == 0u) {
+			break;
+		}
+		memcpy(d1, (const uint8_t *)src + total, s1);
+		if (n == 2u) {
+			memcpy(d2, (const uint8_t *)src + total + s1, s2);
+		}
+		buf_ring_put_finish(rb, s1 + s2);
+		total += s1 + s2;
+	}
+	return total;
+}
+
+static uint32_t uart_bt_copy_get(struct buf_ring *rb, void *dst,
+				 uint32_t len)
+{
+	uint32_t total = 0;
+
+	while (total < len) {
+		uint8_t *src;
+		uint32_t avail = buf_ring_read(rb, &src);
+		uint32_t n;
+
+		if (avail == 0u) {
+			break;
+		}
+		n = MIN(avail, len - total);
+		memcpy((uint8_t *)dst + total, src, n);
+		buf_ring_get_finish(rb, n);
+		total += n;
+	}
+	return total;
+}
 #include <zephyr/bluetooth/services/nus.h>
 
 #define DT_DRV_COMPAT zephyr_nus_uart
@@ -27,8 +74,8 @@ struct uart_bt_data {
 		atomic_t enabled;
 	} bt;
 	struct {
-		struct ring_buf *rx_ringbuf;
-		struct ring_buf *tx_ringbuf;
+		struct buf_ring *rx_ringbuf;
+		struct buf_ring *tx_ringbuf;
 		struct k_work cb_work;
 		struct k_work_delayable tx_work;
 		bool rx_irq_ena;
@@ -52,7 +99,7 @@ static void bt_notif_enabled(bool enabled, void *ctx)
 
 	LOG_DBG("%s() - %s", __func__, enabled ? "enabled" : "disabled");
 
-	if (!ring_buf_is_empty(dev_data->uart.tx_ringbuf)) {
+	if (buf_ring_size_get(dev_data->uart.tx_ringbuf) != 0u) {
 		k_work_reschedule_for_queue(&nus_work_queue, &dev_data->uart.tx_work, K_NO_WAIT);
 	}
 }
@@ -66,13 +113,13 @@ static void bt_received(struct bt_conn *conn, const void *data, uint16_t len, vo
 
 	const struct device *dev = (const struct device *)ctx;
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
-	struct ring_buf *ringbuf = dev_data->uart.rx_ringbuf;
+	struct buf_ring *ringbuf = dev_data->uart.rx_ringbuf;
 	uint32_t put_len;
 
-	LOG_DBG("%s() - len: %d, rx_ringbuf space %d", __func__, len, ring_buf_space_get(ringbuf));
+	LOG_DBG("%s() - len: %d, rx_ringbuf space %d", __func__, len, buf_ring_space_get(ringbuf));
 	LOG_HEXDUMP_DBG(data, len, "data");
 
-	put_len = ring_buf_put(ringbuf, (const uint8_t *)data, len);
+	put_len = uart_bt_copy_put(ringbuf, data, len);
 	if (put_len < len) {
 		LOG_ERR("RX Ring buffer full. received: %d, added to queue: %d", len, put_len);
 	}
@@ -132,14 +179,14 @@ static void tx_work_handler(struct k_work *work)
 	int err;
 
 	__ASSERT_NO_MSG(dev_data);
-
 	uint16_t chunk_size = get_max_chunk_size();
+
 	do {
 		/** The chunk size is based on the smallest MTU among all
 		 * peers, and the same chunk is sent to everyone. This avoids
 		 * managing separate read pointers: one per connection.
 		 */
-		len = MIN(ring_buf_get_ptr(dev_data->uart.tx_ringbuf, &data, 0), chunk_size);
+		len = MIN(buf_ring_read(dev_data->uart.tx_ringbuf, &data), chunk_size);
 		if (len > 0) {
 			err = bt_nus_inst_send(NULL, dev_data->bt.inst, data, len);
 			if (err) {
@@ -147,10 +194,10 @@ static void tx_work_handler(struct k_work *work)
 			}
 		}
 
-		ring_buf_consume(dev_data->uart.tx_ringbuf, len);
+		buf_ring_get_finish(dev_data->uart.tx_ringbuf, len);
 	} while (len > 0 && !err);
 
-	if ((ring_buf_space_get(dev_data->uart.tx_ringbuf) > 0) && dev_data->uart.tx_irq_ena) {
+	if ((buf_ring_space_get(dev_data->uart.tx_ringbuf) > 0) && dev_data->uart.tx_irq_ena) {
 		k_work_submit_to_queue(&nus_work_queue, &dev_data->uart.cb_work);
 	}
 }
@@ -160,7 +207,7 @@ static int uart_bt_fifo_fill(const struct device *dev, const uint8_t *tx_data, i
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
 	size_t wrote;
 
-	wrote = ring_buf_put(dev_data->uart.tx_ringbuf, tx_data, len);
+	wrote = uart_bt_copy_put(dev_data->uart.tx_ringbuf, tx_data, len);
 	if (wrote < len) {
 		LOG_WRN("Ring buffer full, drop %zd bytes", len - wrote);
 	}
@@ -176,7 +223,7 @@ static int uart_bt_fifo_read(const struct device *dev, uint8_t *rx_data, const i
 {
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
 
-	return ring_buf_get(dev_data->uart.rx_ringbuf, rx_data, size);
+	return uart_bt_copy_get(dev_data->uart.rx_ringbuf, rx_data, size);
 }
 
 static int uart_bt_poll_in(const struct device *dev, unsigned char *c)
@@ -189,10 +236,10 @@ static int uart_bt_poll_in(const struct device *dev, unsigned char *c)
 static void uart_bt_poll_out(const struct device *dev, unsigned char c)
 {
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
-	struct ring_buf *ringbuf = dev_data->uart.tx_ringbuf;
+	struct buf_ring *ringbuf = dev_data->uart.tx_ringbuf;
 
 	/** Right now we're discarding data if ring-buf is full. */
-	while (!ring_buf_put(ringbuf, &c, 1)) {
+	while (uart_bt_copy_put(ringbuf, &c, 1) == 0u) {
 		if (k_is_in_isr() || !atomic_get(&dev_data->bt.enabled)) {
 			LOG_WRN_ONCE("Ring buffer full, discard %c", c);
 			break;
@@ -215,7 +262,7 @@ static int uart_bt_irq_tx_ready(const struct device *dev)
 {
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
 
-	if ((ring_buf_space_get(dev_data->uart.tx_ringbuf) > 0) && dev_data->uart.tx_irq_ena) {
+	if ((buf_ring_space_get(dev_data->uart.tx_ringbuf) > 0) && dev_data->uart.tx_irq_ena) {
 		return 1;
 	}
 
@@ -244,7 +291,7 @@ static int uart_bt_irq_rx_ready(const struct device *dev)
 {
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
 
-	if (!ring_buf_is_empty(dev_data->uart.rx_ringbuf) && dev_data->uart.rx_irq_ena) {
+	if (buf_ring_size_get(dev_data->uart.rx_ringbuf) != 0u && dev_data->uart.rx_irq_ena) {
 		return 1;
 	}
 
@@ -337,10 +384,10 @@ static int uart_bt_init(const struct device *dev)
 
 #define UART_BT_INIT(n)										   \
 												   \
-	BT_NUS_INST_DEFINE(bt_nus_inst_##n);							   \
-												   \
-	RING_BUF_DECLARE(bt_nus_rx_rb_##n, UART_BT_RX_FIFO_SIZE(n));				   \
-	RING_BUF_DECLARE(bt_nus_tx_rb_##n, UART_BT_TX_FIFO_SIZE(n));				   \
+	BT_NUS_INST_DEFINE(bt_nus_inst_##n);						   \
+										   \
+	BUF_RING_STREAM_SPLIT_DEFINE(bt_nus_rx_rb_##n, UART_BT_RX_FIFO_SIZE(n));	   \
+	BUF_RING_STREAM_SPLIT_DEFINE(bt_nus_tx_rb_##n, UART_BT_TX_FIFO_SIZE(n));	   \
 												   \
 	static struct uart_bt_data uart_bt_data_##n = {						   \
 		.bt = {										   \

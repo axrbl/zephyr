@@ -547,6 +547,19 @@ extern void buf_ring_get_finish(struct buf_ring *rb, uint32_t n);
  */
 #define BUF_RING_IS_POW2(v) (((v) & ((v) - 1u)) == 0u)
 
+/*
+ * Compile-time power-of-two split of an arbitrary byte size (stream
+ * mode): ping = largest power of two, pong = largest power-of-two
+ * remainder. Constant-expression safe (clz of a zero remainder is
+ * guarded by a ternary). A size that is not the sum of two powers of
+ * two leaves a small split waste.
+ */
+#define BUF_RING_SPLIT_PING(size) (1u << (31u - (uint32_t)__builtin_clz(size)))
+#define BUF_RING_SPLIT_PONG(size)					\
+	((size) == BUF_RING_SPLIT_PING(size) ?				\
+	 (BUF_RING_SPLIT_PING(size) >> 1) :				\
+	 (1u << (31u - (uint32_t)__builtin_clz((size) - BUF_RING_SPLIT_PING(size)))))
+
 /**
  * @brief Block mode: statically define a buf_ring + buffer with
  * compile-time constraint checks (recommended usage).
@@ -603,6 +616,18 @@ extern void buf_ring_get_finish(struct buf_ring *rb, uint32_t n);
 		.tail = 0u,							\
 		.out = { { 0u, 0u }, 0u },					\
 	}
+
+/**
+ * @brief Stream mode: statically define a buf_ring + buffer, splitting
+ * an arbitrary byte size into two power-of-two blocks (largest power
+ * of two + largest power-of-two remainder).
+ *
+ * @param name Variable name.
+ * @param size Total buffer size; must be >= 2.
+ */
+#define BUF_RING_STREAM_SPLIT_DEFINE(name, size)				\
+	BUF_RING_STREAM_DEFINE(name, BUF_RING_SPLIT_PING(size),		\
+			       BUF_RING_SPLIT_PONG(size))
 
 /**
  * @brief Stream mode: static initializer for an embedded buf_ring over
