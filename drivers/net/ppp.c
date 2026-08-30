@@ -175,24 +175,8 @@ static void uart_callback(const struct device *dev,
 
 		LOG_DBG("Received data %d bytes", len);
 
-		/* Copy into the ring buffer (claim + memcpy, wrap-aware) */
-		ret = 0;
-		while (ret < len) {
-			uint8_t *d1, *d2;
-			uint32_t s1, s2, n;
-
-			n = buf_ring_put_claim(&context->rx_ringbuf, len - ret,
-					       &d1, &s1, &d2, &s2);
-			if (n == 0u) {
-				break;
-			}
-			memcpy(d1, p + ret, s1);
-			if (n == 2u) {
-				memcpy(d2, p + ret + s1, s2);
-			}
-			buf_ring_put_finish(&context->rx_ringbuf, s1 + s2);
-			ret += s1 + s2;
-		}
+		/* Copy into the ring buffer (wrap-aware public helper) */
+		ret = buf_ring_put(&context->rx_ringbuf, p, len);
 		if (ret < evt->data.rx.len) {
 			LOG_WRN("Rx buffer doesn't have enough space. "
 				"Bytes pending: %d, written only: %d. "

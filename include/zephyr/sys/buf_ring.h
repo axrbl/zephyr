@@ -490,6 +490,61 @@ BUF_RING_INLINE void buf_ring_get_finish(struct buf_ring *rb, uint32_t n)
 }
 
 /**
+ * @brief Check if the ring is empty (drop-in for ring_buf_is_empty).
+ *
+ * @param rb Instance.
+ *
+ * @retval true when no data is stored.
+ */
+BUF_RING_INLINE bool buf_ring_is_empty(const struct buf_ring *rb)
+{
+	return buf_ring_size_get(rb) == 0u;
+}
+
+/**
+ * @brief Discard all stored data, resetting both cursors
+ * (drop-in for ring_buf_reset).
+ *
+ * This also resets the 64-bit total counters, matching ring_buf_reset
+ * semantics (fresh start).
+ *
+ * @param rb Instance.
+ */
+BUF_RING_INLINE void buf_ring_reset(struct buf_ring *rb)
+{
+	rb->in.off[BUF_RING_PING] = 0u;
+	rb->in.off[BUF_RING_PONG] = 0u;
+	rb->in.pp = 0u;
+	rb->out.off[BUF_RING_PING] = 0u;
+	rb->out.off[BUF_RING_PONG] = 0u;
+	rb->out.pp = 0u;
+}
+
+/**
+ * @brief Drop up to @p n oldest bytes (drop-in for ring_buf_consume).
+ *
+ * Consumes at most the stored size; never advances the reader past the
+ * writer. Stream mode only: in block mode this breaks the alignment of
+ * subsequent releases (block mode users should consume whole committed
+ * blocks via buf_ring_release).
+ *
+ * @param rb Instance.
+ * @param n Bytes to discard.
+ *
+ * @retval bytes actually discarded.
+ */
+BUF_RING_INLINE uint32_t buf_ring_consume(struct buf_ring *rb, uint32_t n)
+{
+	uint32_t size = buf_ring_size_get(rb);
+
+	if (n > size) {
+		n = size;
+	}
+	buf_ring_get_finish(rb, n);
+	return n;
+}
+
+/**
  * @brief Initialize a buf_ring in stream mode, splitting an arbitrary
  * buffer size into two power-of-two blocks (largest power of two +
  * largest power-of-two remainder).
@@ -513,6 +568,98 @@ BUF_RING_INLINE int buf_ring_split_init(struct buf_ring *rb, uint8_t *buf,
 
 	BUF_RING_ASSERT(size >= 2u);
 	return buf_ring_init(rb, buf, ping, pong, 0, 0);
+}
+
+/**
+ * @brief Copy data into the ring (drop-in for ring_buf_put semantics).
+ *
+ * Writes as much of @p size as fits, wrap-aware. Primarily intended for
+ * stream mode; block mode is supported too (each claim must fit the
+ * tail).
+ *
+ * @param rb Instance.
+ * @param data Source data.
+ * @param size Bytes to write.
+ *
+ * @retval bytes actually written.
+ */
+BUF_RING_INLINE uint32_t buf_ring_put(struct buf_ring *rb,
+				      const uint8_t *data, uint32_t size)
+{
+	uint32_t total = 0;
+
+	while (total < size) {
+		uint8_t *d1, *d2;
+		uint32_t s1, s2, n;
+
+		n = buf_ring_put_claim(rb, size - total, &d1, &s1, &d2, &s2);
+		if (n == 0u) {
+			break;
+		}
+		memcpy(d1, data + total, s1);
+		if (n == 2u) {
+			memcpy(d2, data + total + s1, s2);
+		}
+		buf_ring_put_finish(rb, s1 + s2);
+		total += s1 + s2;
+	}
+	return total;
+}
+
+/**
+ * @brief Copy data out of the ring (drop-in for ring_buf_get
+ * semantics).
+ *
+ * Reads up to @p size bytes, wrap-aware, advancing the reader.
+ *
+ * @param rb Instance.
+ * @param data Destination buffer.
+ * @param size Bytes to read.
+ *
+ * @retval bytes actually read.
+ */
+BUF_RING_INLINE uint32_t buf_ring_get(struct buf_ring *rb,
+				      uint8_t *data, uint32_t size)
+{
+	uint32_t total = 0;
+
+	while (total < size) {
+		uint8_t *src;
+		uint32_t avail = buf_ring_read(rb, &src);
+		uint32_t n;
+
+		if (avail == 0u) {
+			break;
+		}
+		n = avail < (size - total) ? avail : (size - total);
+		memcpy(data + total, src, n);
+		buf_ring_get_finish(rb, n);
+		total += n;
+	}
+	return total;
+}
+
+/**
+ * @brief Copy data out of the ring without consuming it (drop-in for
+ * ring_buf_peek semantics).
+ *
+ * The reader cursor is snapshotted and restored, so the data remains
+ * readable.
+ *
+ * @param rb Instance.
+ * @param data Destination buffer.
+ * @param size Bytes to peek.
+ *
+ * @retval bytes actually read.
+ */
+BUF_RING_INLINE uint32_t buf_ring_peek(struct buf_ring *rb,
+				       uint8_t *data, uint32_t size)
+{
+	struct buf_ring_cursor save = rb->out;
+	uint32_t total = buf_ring_get(rb, data, size);
+
+	rb->out = save;
+	return total;
 }
 
 #else /* CONFIG_BUF_RING_OUTOFLINE: declarations only, definitions in buf_ring.c */
@@ -539,6 +686,15 @@ extern uint32_t buf_ring_put_claim(struct buf_ring *rb, uint32_t len,
 				   uint8_t **d2, uint32_t *s2);
 extern void buf_ring_put_finish(struct buf_ring *rb, uint32_t n);
 extern void buf_ring_get_finish(struct buf_ring *rb, uint32_t n);
+extern uint32_t buf_ring_put(struct buf_ring *rb, const uint8_t *data,
+			     uint32_t size);
+extern uint32_t buf_ring_get(struct buf_ring *rb, uint8_t *data,
+			     uint32_t size);
+extern uint32_t buf_ring_peek(struct buf_ring *rb, uint8_t *data,
+			      uint32_t size);
+extern bool buf_ring_is_empty(const struct buf_ring *rb);
+extern void buf_ring_reset(struct buf_ring *rb);
+extern uint32_t buf_ring_consume(struct buf_ring *rb, uint32_t n);
 
 #endif /* !CONFIG_BUF_RING_OUTOFLINE || BUF_RING_CORE */
 

@@ -9,52 +9,6 @@
 #include <zephyr/sys/buf_ring.h>
 #include <zephyr/sys/atomic.h>
 
-/* Copy-based put/get over a buf_ring in stream mode (drop-in for the
- * old ring_buf_put/ring_buf_get semantics), wrap-aware.
- */
-static uint32_t uart_bt_copy_put(struct buf_ring *rb, const void *src,
-				 uint32_t len)
-{
-	uint32_t total = 0;
-
-	while (total < len) {
-		uint8_t *d1, *d2;
-		uint32_t s1, s2, n;
-
-		n = buf_ring_put_claim(rb, len - total, &d1, &s1, &d2, &s2);
-		if (n == 0u) {
-			break;
-		}
-		memcpy(d1, (const uint8_t *)src + total, s1);
-		if (n == 2u) {
-			memcpy(d2, (const uint8_t *)src + total + s1, s2);
-		}
-		buf_ring_put_finish(rb, s1 + s2);
-		total += s1 + s2;
-	}
-	return total;
-}
-
-static uint32_t uart_bt_copy_get(struct buf_ring *rb, void *dst,
-				 uint32_t len)
-{
-	uint32_t total = 0;
-
-	while (total < len) {
-		uint8_t *src;
-		uint32_t avail = buf_ring_read(rb, &src);
-		uint32_t n;
-
-		if (avail == 0u) {
-			break;
-		}
-		n = MIN(avail, len - total);
-		memcpy((uint8_t *)dst + total, src, n);
-		buf_ring_get_finish(rb, n);
-		total += n;
-	}
-	return total;
-}
 #include <zephyr/bluetooth/services/nus.h>
 
 #define DT_DRV_COMPAT zephyr_nus_uart
@@ -119,7 +73,7 @@ static void bt_received(struct bt_conn *conn, const void *data, uint16_t len, vo
 	LOG_DBG("%s() - len: %d, rx_ringbuf space %d", __func__, len, buf_ring_space_get(ringbuf));
 	LOG_HEXDUMP_DBG(data, len, "data");
 
-	put_len = uart_bt_copy_put(ringbuf, data, len);
+	put_len = buf_ring_put(ringbuf, data, len);
 	if (put_len < len) {
 		LOG_ERR("RX Ring buffer full. received: %d, added to queue: %d", len, put_len);
 	}
@@ -207,7 +161,7 @@ static int uart_bt_fifo_fill(const struct device *dev, const uint8_t *tx_data, i
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
 	size_t wrote;
 
-	wrote = uart_bt_copy_put(dev_data->uart.tx_ringbuf, tx_data, len);
+	wrote = buf_ring_put(dev_data->uart.tx_ringbuf, tx_data, len);
 	if (wrote < len) {
 		LOG_WRN("Ring buffer full, drop %zd bytes", len - wrote);
 	}
@@ -223,7 +177,7 @@ static int uart_bt_fifo_read(const struct device *dev, uint8_t *rx_data, const i
 {
 	struct uart_bt_data *dev_data = (struct uart_bt_data *)dev->data;
 
-	return uart_bt_copy_get(dev_data->uart.rx_ringbuf, rx_data, size);
+	return buf_ring_get(dev_data->uart.rx_ringbuf, rx_data, size);
 }
 
 static int uart_bt_poll_in(const struct device *dev, unsigned char *c)
@@ -239,7 +193,7 @@ static void uart_bt_poll_out(const struct device *dev, unsigned char c)
 	struct buf_ring *ringbuf = dev_data->uart.tx_ringbuf;
 
 	/** Right now we're discarding data if ring-buf is full. */
-	while (uart_bt_copy_put(ringbuf, &c, 1) == 0u) {
+	while (buf_ring_put(ringbuf, &c, 1) == 0u) {
 		if (k_is_in_isr() || !atomic_get(&dev_data->bt.enabled)) {
 			LOG_WRN_ONCE("Ring buffer full, discard %c", c);
 			break;

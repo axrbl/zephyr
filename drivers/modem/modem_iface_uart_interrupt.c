@@ -118,7 +118,7 @@ static int modem_iface_uart_read(struct modem_iface *iface,
 	}
 
 	data = (struct modem_iface_uart_data *)(iface->iface_data);
-	*bytes_read = buf_ring_copy_get(&data->rx_rb, buf, (uint32_t)size);
+	*bytes_read = buf_ring_get(&data->rx_rb, buf, (uint32_t)size);
 
 	if (data->hw_flow_control && *bytes_read == 0) {
 		uart_irq_rx_enable(iface->dev);

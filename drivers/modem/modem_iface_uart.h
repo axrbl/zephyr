@@ -68,56 +68,6 @@ struct modem_iface_uart_config {
 	bool hw_flow_control;
 };
 
-/*
- * Copy-based put/get over a buf_ring in stream mode (drop-in for the
- * old ring_buf_put/ring_buf_get semantics). Callers that can consume
- * in place should use buf_ring_put_claim/buf_ring_read directly for
- * zero-copy operation.
- */
-static inline uint32_t buf_ring_copy_put(struct buf_ring *rb,
-					 const uint8_t *src, uint32_t len)
-{
-	uint32_t total = 0;
-
-	while (total < len) {
-		uint8_t *d1, *d2;
-		uint32_t s1, s2, n;
-
-		n = buf_ring_put_claim(rb, len - total, &d1, &s1, &d2, &s2);
-		if (n == 0u) {
-			break;
-		}
-		memcpy(d1, src + total, s1);
-		if (n == 2u) {
-			memcpy(d2, src + total + s1, s2);
-		}
-		buf_ring_put_finish(rb, s1 + s2);
-		total += s1 + s2;
-	}
-	return total;
-}
-
-static inline uint32_t buf_ring_copy_get(struct buf_ring *rb, uint8_t *dst,
-					 uint32_t len)
-{
-	uint32_t total = 0;
-
-	while (total < len) {
-		uint8_t *src;
-		uint32_t avail = buf_ring_read(rb, &src);
-		uint32_t n;
-
-		if (avail == 0u) {
-			break;
-		}
-		n = MIN(avail, len - total);
-		memcpy(dst + total, src, n);
-		buf_ring_get_finish(rb, n);
-		total += n;
-	}
-	return total;
-}
-
 /**
  * @brief Initialize modem interface for UART
  *

@@ -19,53 +19,6 @@
 #define LOG_MODULE_NAME shell_uart
 LOG_MODULE_REGISTER(shell_uart);
 
-/* Copy-based put/get over a buf_ring in stream mode (drop-in for the
- * old ring_buf_put/ring_buf_get semantics), wrap-aware.
- */
-static uint32_t shell_uart_copy_put(struct buf_ring *rb, const void *src,
-				    uint32_t len)
-{
-	uint32_t total = 0;
-
-	while (total < len) {
-		uint8_t *d1, *d2;
-		uint32_t s1, s2, n;
-
-		n = buf_ring_put_claim(rb, len - total, &d1, &s1, &d2, &s2);
-		if (n == 0u) {
-			break;
-		}
-		memcpy(d1, (const uint8_t *)src + total, s1);
-		if (n == 2u) {
-			memcpy(d2, (const uint8_t *)src + total + s1, s2);
-		}
-		buf_ring_put_finish(rb, s1 + s2);
-		total += s1 + s2;
-	}
-	return total;
-}
-
-static uint32_t shell_uart_copy_get(struct buf_ring *rb, void *dst,
-				    uint32_t len)
-{
-	uint32_t total = 0;
-
-	while (total < len) {
-		uint8_t *src;
-		uint32_t avail = buf_ring_read(rb, &src);
-		uint32_t n;
-
-		if (avail == 0u) {
-			break;
-		}
-		n = MIN(avail, len - total);
-		memcpy((uint8_t *)dst + total, src, n);
-		buf_ring_get_finish(rb, n);
-		total += n;
-	}
-	return total;
-}
-
 #ifdef CONFIG_SHELL_BACKEND_SERIAL_RX_POLL_PERIOD
 #define RX_POLL_PERIOD K_MSEC(CONFIG_SHELL_BACKEND_SERIAL_RX_POLL_PERIOD)
 #else
@@ -471,7 +424,7 @@ static int polling_write(struct shell_uart_common *sh_uart,
 static int irq_write(struct shell_uart_int_driven *sh_uart,
 		 const void *data, size_t length, size_t *cnt)
 {
-	*cnt = shell_uart_copy_put(&sh_uart->tx_ringbuf, data, length);
+	*cnt = buf_ring_put(&sh_uart->tx_ringbuf, data, length);
 
 	if (atomic_set(&sh_uart->tx_busy, 1) == 0) {
 		uart_irq_tx_enable(sh_uart->common.dev);
@@ -516,7 +469,7 @@ static int write_uart(const struct shell_transport *transport,
 static int irq_read(struct shell_uart_int_driven *sh_uart,
 		    void *data, size_t length, size_t *cnt)
 {
-	*cnt = shell_uart_copy_get(&sh_uart->rx_ringbuf, data, length);
+	*cnt = buf_ring_get(&sh_uart->rx_ringbuf, data, length);
 
 	return 0;
 }
@@ -524,7 +477,7 @@ static int irq_read(struct shell_uart_int_driven *sh_uart,
 static int polling_read(struct shell_uart_polling *sh_uart,
 			void *data, size_t length, size_t *cnt)
 {
-	*cnt = shell_uart_copy_get(&sh_uart->rx_ringbuf, data, length);
+	*cnt = buf_ring_get(&sh_uart->rx_ringbuf, data, length);
 
 	return 0;
 }
