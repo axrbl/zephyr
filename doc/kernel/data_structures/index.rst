@@ -36,6 +36,7 @@ structures are thread safe in specific usage scenarios (see
   spsc_pbuf.rst
   rbtree.rst
   ring_buffers.rst
+  buf_ring.rst
   mpsc_lockfree.rst
   spsc_lockfree.rst
   min_heap.rst

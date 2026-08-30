@@ -6597,6 +6597,22 @@ Utilities:
     - utilities
     - libraries
 
+buf_ring:
+  status: maintained
+  maintainers:
+    - bing-li # TODO: replace with the actual GitHub handle before upstreaming
+  files:
+    - include/zephyr/sys/buf_ring.h
+    - lib/utils/buf_ring.c
+    - tests/lib/buf_ring/
+    - doc/kernel/data_structures/buf_ring.rst
+  description: >-
+    Division-free ping-pong block/stream ring buffer
+  labels:
+    - "area: Utilities"
+  tests:
+    - lib.buf_ring
+
 VFS:
   status: maintained
   maintainers:
