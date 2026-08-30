@@ -14,7 +14,7 @@ LOG_MODULE_DECLARE(LOG_MODULE_NAME);
 #include <zephyr/device.h>
 #include <string.h>
 #include <errno.h>
-#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/sys/buf_ring.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
 
@@ -39,7 +39,7 @@ struct eswifi_uart_data {
 
 	/* RX Ring Buf */
 	uint8_t iface_rb_buf[ESWIFI_RING_BUF_SIZE];
-	struct ring_buf rx_rb;
+	struct buf_ring rx_rb;
 };
 
 static struct eswifi_uart_data eswifi_uart0; /* Static instance */
@@ -58,8 +58,8 @@ static void eswifi_iface_uart_isr(const struct device *uart_dev,
 {
 	struct eswifi_uart_data *uart = &eswifi_uart0; /* Static instance */
 	int rx = 0;
-	uint8_t *dst;
-	uint32_t partial_size = 0;
+	uint8_t *dst, *seg2;
+	uint32_t partial_size = 0, s2;
 
 	ARG_UNUSED(user_data);
 	uart_irq_update(uart->dev);
@@ -69,8 +69,12 @@ static void eswifi_iface_uart_isr(const struct device *uart_dev,
 	}
 
 	while (true) {
-		partial_size = ring_buf_put_ptr(&uart->rx_rb, &dst, 0);
-		if (!partial_size) {
+		/* Zero-copy: claim contiguous space and let the UART write
+		 * directly into the ring buffer (first segment only; a second
+		 * segment at the wrap point is claimed again next round).
+		 */
+		if (buf_ring_put_claim(&uart->rx_rb, ESWIFI_RING_BUF_SIZE,
+				       &dst, &partial_size, &seg2, &s2) == 0u) {
 			LOG_ERR("Rx buffer doesn't have enough space");
 			eswifi_iface_uart_flush(uart);
 			break;
@@ -80,7 +84,7 @@ static void eswifi_iface_uart_isr(const struct device *uart_dev,
 		if (rx <= 0) {
 			break;
 		}
-		ring_buf_commit(&uart->rx_rb, rx);
+		buf_ring_put_finish(&uart->rx_rb, rx);
 	}
 }
 
@@ -106,7 +110,7 @@ static int eswifi_uart_get_resp(struct eswifi_uart_data *uart)
 {
 	uint8_t c = 0;
 
-	while (ring_buf_get(&uart->rx_rb, &c, 1) > 0) {
+	while (buf_ring_get(&uart->rx_rb, &c, 1) > 0) {
 		LOG_DBG("FSM: %c, RX: 0x%02x : %c",
 			get_fsm_char(uart->fsm), c, c);
 
@@ -228,8 +232,8 @@ int eswifi_uart_init(struct eswifi_dev *eswifi)
 	uart_irq_callback_set(uart->dev, eswifi_iface_uart_isr);
 	uart_irq_rx_enable(uart->dev);
 
-	ring_buf_init(&uart->rx_rb, sizeof(uart->iface_rb_buf),
-		      uart->iface_rb_buf);
+	buf_ring_split_init(&uart->rx_rb, uart->iface_rb_buf,
+			    sizeof(uart->iface_rb_buf));
 
 	LOG_DBG("success");
 
