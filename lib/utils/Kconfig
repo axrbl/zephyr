@@ -50,6 +50,54 @@ config RING_BUFFER_LARGE
 	  Increase maximum buffer size from 32KB to 2GB. When this is enabled,
 	  all struct ring_buf instances become 12 bytes bigger.
 
+menuconfig BUF_RING
+	bool "buf_ring: ping-pong block/stream ring buffer"
+	help
+	  Division-free ring buffer (two power-of-two blocks + tail area)
+	  whose block writes never split across the end of the buffer,
+	  unlike ring_buf claim API. Supports two usage models on one
+	  implementation:
+
+	  - Block mode (frames, fixed-size element queues, aligned claims,
+	    zero copy): buf_ring_alloc/commit and buf_ring_read/release.
+	  - Stream mode (raw byte stream, zero tail waste):
+	    buf_ring_put_claim/finish and buf_ring_get_finish.
+
+	  Independent from CONFIG_RING_BUFFER and CONFIG_RINGQ; modules
+	  migrate from those to this one progressively.
+
+if BUF_RING
+
+config BUF_RING_OUTOFLINE
+	bool "Build buf_ring core out-of-line"
+	help
+	  Move the core API out of line (buf_ring.c). Smaller code at
+	  >= 4 call sites (measured); costs one function call per hot path
+	  operation. Performance sensitive single-site hot paths should
+	  keep the default (inline).
+
+config BUF_RING_IDX32
+	bool "32-bit cursor offsets (recommended)"
+	default y
+	help
+	  When disabled, cursor offsets, block sizes, align and tail are
+	  stored as 16 bit (the ping-pong round counter stays 32 bit).
+	  Saves a few bytes of RAM per instance but measurably regresses
+	  performance (4-84% measured) and increases code size; prefer it
+	  only under extreme RAM pressure. Experimental.
+
+config BUF_RING_CACHELINE_PAD
+	bool "Separate put/get cursors by cache line"
+	help
+	  Place the writer and reader cursors on separate cache lines to
+	  avoid false sharing between SMP cores. Cache line size is taken
+	  from CONFIG_DCACHE_LINE_SIZE (32 when no d-cache). Increases
+	  sizeof(struct buf_ring). Cross-core lock-free operation is not
+	  supported yet; this only reduces cache line bouncing under
+	  external synchronization.
+
+endif # BUF_RING
+
 config NOTIFY
 	bool "Asynchronous Notifications"
 	help

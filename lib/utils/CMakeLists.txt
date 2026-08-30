@@ -23,6 +23,8 @@ zephyr_sources_ifdef(CONFIG_JSON_LIBRARY json.c)
 
 zephyr_sources_ifdef(CONFIG_RING_BUFFER ring_buffer.c)
 
+zephyr_sources_ifdef(CONFIG_BUF_RING_OUTOFLINE buf_ring.c)
+
 zephyr_sources_ifdef(CONFIG_UTF8 utf8.c)
 
 zephyr_sources_ifdef(CONFIG_WINSTREAM winstream.c)

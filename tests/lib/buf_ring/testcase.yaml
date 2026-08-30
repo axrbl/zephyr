@@ -1,0 +1,16 @@
+# buf_ring 测试: 默认 inline 形态 + out-of-line + cacheline pad 三变体
+tests:
+  lib.buf_ring:
+    extra_configs:
+      - CONFIG_BUF_RING=y
+    tags: buf_ring
+  lib.buf_ring.outofline:
+    extra_configs:
+      - CONFIG_BUF_RING=y
+      - CONFIG_BUF_RING_OUTOFLINE=y
+    tags: buf_ring
+  lib.buf_ring.cacheline_pad:
+    extra_configs:
+      - CONFIG_BUF_RING=y
+      - CONFIG_BUF_RING_CACHELINE_PAD=y
+    tags: buf_ring
