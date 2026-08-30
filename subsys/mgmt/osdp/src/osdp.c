@@ -8,7 +8,7 @@
 #include <zephyr/init.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
-#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/sys/buf_ring.h>
 #include <zephyr/logging/log.h>
 
 #include "osdp_common.h"
@@ -26,8 +26,8 @@ LOG_MODULE_REGISTER(osdp, CONFIG_OSDP_LOG_LEVEL);
 #endif	/* CONFIG_OSDP_SC_ENABLED */
 
 struct osdp_device {
-	struct ring_buf rx_buf;
-	struct ring_buf tx_buf;
+	struct buf_ring rx_buf;
+	struct buf_ring tx_buf;
 #ifdef CONFIG_OSDP_MODE_PD
 	int rx_event_data;
 	struct k_fifo rx_event_fifo;
@@ -52,15 +52,15 @@ static void osdp_handle_in_byte(struct osdp_device *p, uint8_t *buf, int len)
 		/* Check for new packet beginning with [FF,53,...] sequence */
 		if (p->last_byte == 0xFF && buf[0] == 0x53) {
 			buf[0] = 0xFF;
-			ring_buf_put(&p->rx_buf, buf, 1);   /* put last byte */
+			buf_ring_put(&p->rx_buf, buf, 1);   /* put last byte */
 			buf[0] = 0x53;
-			ring_buf_put(&p->rx_buf, buf, len); /* put rest */
+			buf_ring_put(&p->rx_buf, buf, len); /* put rest */
 			p->wait_for_mark = 0; /* Mark found. Clear flag */
 		}
 		p->last_byte = buf[0];
 		return;
 	}
-	ring_buf_put(&p->rx_buf, buf, len);
+	buf_ring_put(&p->rx_buf, buf, len);
 }
 
 static void osdp_uart_isr(const struct device *dev, void *user_data)
@@ -84,14 +84,20 @@ static void osdp_uart_isr(const struct device *dev, void *user_data)
 
 	if (uart_irq_tx_ready(dev) > 0) {
 		while (true) {
-			len = ring_buf_get(&p->tx_buf, buf, 1);
-			if (len <= 0) {
+			uint8_t *d;
+			uint32_t avail = buf_ring_read(&p->tx_buf, &d);
+			uint32_t n;
+
+			if (avail == 0u) {
 				uart_irq_tx_disable(dev);
 				break;
 			}
-			if (uart_fifo_fill(dev, buf, 1) <= 0) {
+			/* Zero-copy: send directly from the ring buffer */
+			n = uart_fifo_fill(dev, d, avail);
+			if (n <= 0) {
 				break;
 			}
+			buf_ring_get_finish(&p->tx_buf, n);
 		}
 	}
 #ifdef CONFIG_OSDP_MODE_PD
@@ -106,7 +112,7 @@ static int osdp_uart_receive(void *data, uint8_t *buf, int len)
 {
 	struct osdp_device *p = data;
 
-	return (int)ring_buf_get(&p->rx_buf, buf, len);
+	return (int)buf_ring_get(&p->rx_buf, buf, len);
 }
 
 static int osdp_uart_send(void *data, uint8_t *buf, int len)
@@ -114,7 +120,7 @@ static int osdp_uart_send(void *data, uint8_t *buf, int len)
 	int sent = 0;
 	struct osdp_device *p = data;
 
-	sent = (int)ring_buf_put(&p->tx_buf, buf, len);
+	sent = (int)buf_ring_put(&p->tx_buf, buf, len);
 	uart_irq_tx_enable(p->dev);
 	return sent;
 }
@@ -124,8 +130,8 @@ static void osdp_uart_flush(void *data)
 	struct osdp_device *p = data;
 
 	p->wait_for_mark = 1;
-	ring_buf_reset(&p->tx_buf);
-	ring_buf_reset(&p->rx_buf);
+	buf_ring_reset(&p->tx_buf);
+	buf_ring_reset(&p->rx_buf);
 }
 
 struct osdp *osdp_get_ctx()
@@ -200,8 +206,8 @@ static int osdp_init(void)
 	k_fifo_init(&p->rx_event_fifo);
 #endif
 
-	ring_buf_init(&p->rx_buf, sizeof(p->rx_fbuf), p->rx_fbuf);
-	ring_buf_init(&p->tx_buf, sizeof(p->tx_fbuf), p->tx_fbuf);
+	buf_ring_split_init(&p->rx_buf, p->rx_fbuf, sizeof(p->rx_fbuf));
+	buf_ring_split_init(&p->tx_buf, p->tx_fbuf, sizeof(p->tx_fbuf));
 
 	/* init OSDP uart device */
 	p->dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_osdp_uart));
