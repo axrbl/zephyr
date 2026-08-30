@@ -8,7 +8,7 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/sys/buf_ring.h>
 #include <zephyr/drivers/uart/uart_bridge.h>
 #include <zephyr/pm/device.h>
 
@@ -25,13 +25,31 @@ struct uart_bridge_config {
 
 struct uart_bridge_peer_data {
 	uint8_t buf[RING_BUF_SIZE];
-	struct ring_buf rb;
+	struct buf_ring br;
 	bool paused;
 };
 
 struct uart_bridge_data {
 	struct uart_bridge_peer_data peer[2];
 };
+
+/*
+ * buf_ring needs two power-of-two blocks (stream mode: T = 0). Split an
+ * arbitrary buffer size into the largest power of two plus the largest
+ * power-of-two remainder; the (small) waste is the price for division
+ * free operation and never-splitting block writes.
+ */
+static void buf_ring_split_init(struct buf_ring *br, uint8_t *buf,
+				uint32_t size)
+{
+	uint32_t ping = 1u << (31u - (uint32_t)__builtin_clz(size));
+	uint32_t rest = size - ping;
+	uint32_t pong = rest ? 1u << (31u - (uint32_t)__builtin_clz(rest))
+			     : ping >> 1;
+
+	__ASSERT(size >= 2, "buffer too small");
+	buf_ring_init(br, buf, ping, pong, 0, 0);
+}
 
 static const struct device *uart_bridge_get_peer(const struct device *dev,
 						 const struct device *bridge_dev)
@@ -136,20 +154,23 @@ static void uart_bridge_handle_rx(const struct device *dev,
 	struct uart_bridge_peer_data *own_data =
 		&data->peer[uart_bridge_get_idx(dev, bridge_dev, true)];
 
-	uint8_t *recv_buf;
-	uint32_t rb_len;
+	uint8_t *recv_buf, *seg2;
+	uint32_t rb_len, seg2_len;
 	int recv_len;
 
-	if (ring_buf_space_get(&own_data->rb) < RING_BUF_FULL_THRESHOLD) {
+	if (buf_ring_space_get(&own_data->br) < RING_BUF_FULL_THRESHOLD) {
 		LOG_DBG("%s: buffer full: pause", dev->name);
 		uart_irq_rx_disable(dev);
 		own_data->paused = true;
 		return;
 	}
 
-	rb_len = ring_buf_put_ptr(&own_data->rb, &recv_buf, 0);
-	if (rb_len == 0) {
-		LOG_WRN("%s: ring_buf full", dev->name);
+	/* Claim contiguous write space (first segment); a second segment at
+	 * the wrap point, if any, is simply claimed again next time.
+	 */
+	if (buf_ring_put_claim(&own_data->br, RING_BUF_SIZE,
+			       &recv_buf, &rb_len, &seg2, &seg2_len) == 0u) {
+		LOG_WRN("%s: buf_ring full", dev->name);
 		return;
 	}
 
@@ -159,7 +180,7 @@ static void uart_bridge_handle_rx(const struct device *dev,
 		return;
 	}
 
-	ring_buf_commit(&own_data->rb, (uint32_t)recv_len);
+	buf_ring_put_finish(&own_data->br, (uint32_t)recv_len);
 	uart_irq_tx_enable(peer_dev);
 }
 
@@ -178,7 +199,7 @@ static void uart_bridge_handle_tx(const struct device *dev,
 	uint32_t rb_len;
 	int sent_len;
 
-	rb_len = ring_buf_get_ptr(&peer_data->rb, &send_buf, 0);
+	rb_len = buf_ring_read(&peer_data->br, &send_buf);
 	if (rb_len == 0) {
 		LOG_DBG("%s: buffer empty, disable tx irq", dev->name);
 		uart_irq_tx_disable(dev);
@@ -191,10 +212,10 @@ static void uart_bridge_handle_tx(const struct device *dev,
 		return;
 	}
 
-	ring_buf_consume(&peer_data->rb, (uint32_t)sent_len);
+	buf_ring_get_finish(&peer_data->br, (uint32_t)sent_len);
 
 	if (peer_data->paused &&
-	    ring_buf_space_get(&peer_data->rb) > RING_BUF_FULL_THRESHOLD) {
+	    buf_ring_space_get(&peer_data->br) > RING_BUF_FULL_THRESHOLD) {
 		LOG_DBG("%s: buffer free: resume", dev->name);
 		uart_irq_rx_enable(peer_dev);
 		peer_data->paused = false;
@@ -253,8 +274,8 @@ static int uart_bridge_init(const struct device *dev)
 {
 	struct uart_bridge_data *data = dev->data;
 
-	ring_buf_init(&data->peer[0].rb, RING_BUF_SIZE, data->peer[0].buf);
-	ring_buf_init(&data->peer[1].rb, RING_BUF_SIZE, data->peer[1].buf);
+	buf_ring_split_init(&data->peer[0].br, data->peer[0].buf, RING_BUF_SIZE);
+	buf_ring_split_init(&data->peer[1].br, data->peer[1].buf, RING_BUF_SIZE);
 
 	return pm_device_driver_init(dev, uart_bridge_pm_action);
 }
