@@ -15,6 +15,7 @@
 #include <zephyr/init.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/pm/device.h>
+#include <zephyr/sys/buf_ring.h>
 
 #include <zephyr/logging/log.h>
 
@@ -105,8 +106,7 @@ static void mdm_receiver_flush(struct mdm_receiver_context *ctx)
 static void mdm_receiver_isr(const struct device *uart_dev, void *user_data)
 {
 	struct mdm_receiver_context *ctx;
-	int rx, ret;
-	static uint8_t read_buf[MAX_READ_SIZE];
+	int rx;
 
 	ARG_UNUSED(user_data);
 
@@ -118,23 +118,32 @@ static void mdm_receiver_isr(const struct device *uart_dev, void *user_data)
 
 	/* get all of the data off UART as fast as we can */
 	while (true) {
+		uint8_t *d1, *d2;
+		uint32_t s1, s2, n;
+
 		uart_irq_update(ctx->uart_dev);
 
 		if (uart_irq_rx_ready(ctx->uart_dev) <= 0) {
 			break;
 		}
 
-		rx = uart_fifo_read(ctx->uart_dev, read_buf, sizeof(read_buf));
+		/* Zero-copy: claim contiguous space and let the UART write
+		 * directly into the ring buffer (first segment only; a second
+		 * segment at the wrap point is claimed again next round).
+		 */
+		n = buf_ring_put_claim(&ctx->rx_rb, MAX_READ_SIZE,
+				       &d1, &s1, &d2, &s2);
+		if (n == 0u) {
+			LOG_ERR("Rx buffer doesn't have enough space. "
+				"Bytes pending: %d",
+				uart_irq_rx_ready(ctx->uart_dev));
+			mdm_receiver_flush(ctx);
+			k_sem_give(&ctx->rx_sem);
+			break;
+		}
+		rx = uart_fifo_read(ctx->uart_dev, d1, s1);
 		if (rx > 0) {
-			ret = ring_buf_put(&ctx->rx_rb, read_buf, rx);
-			if (ret != rx) {
-				LOG_ERR("Rx buffer doesn't have enough space. "
-						"Bytes pending: %d, written: %d",
-						rx, ret);
-				mdm_receiver_flush(ctx);
-				k_sem_give(&ctx->rx_sem);
-				break;
-			}
+			buf_ring_put_finish(&ctx->rx_rb, rx);
 			k_sem_give(&ctx->rx_sem);
 		}
 	}
@@ -179,7 +188,7 @@ int mdm_receiver_recv(struct mdm_receiver_context *ctx,
 		return 0;
 	}
 
-	*bytes_read = ring_buf_get(&ctx->rx_rb, buf, size);
+	*bytes_read = buf_ring_get(&ctx->rx_rb, buf, size);
 	return 0;
 }
 
@@ -237,7 +246,7 @@ int mdm_receiver_register(struct mdm_receiver_context *ctx,
 	}
 
 	ctx->uart_dev = uart_dev;
-	ring_buf_init(&ctx->rx_rb, size, buf);
+	buf_ring_split_init(&ctx->rx_rb, buf, size);
 	k_sem_init(&ctx->rx_sem, 0, 1);
 
 	ret = mdm_receiver_get(ctx);

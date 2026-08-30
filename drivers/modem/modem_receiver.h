@@ -15,7 +15,7 @@
 #define ZEPHYR_INCLUDE_DRIVERS_MODEM_MODEM_RECEIVER_H_
 
 #include <zephyr/kernel.h>
-#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/sys/buf_ring.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,7 +25,7 @@ struct mdm_receiver_context {
 	const struct device *uart_dev;
 
 	/* rx data */
-	struct ring_buf rx_rb;
+	struct buf_ring rx_rb;
 	struct k_sem rx_sem;
 
 	/* modem data */
