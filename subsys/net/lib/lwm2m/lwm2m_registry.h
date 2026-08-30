@@ -221,7 +221,7 @@ struct lwm2m_time_series_resource {
 
 struct lwm2m_cache_read_entry {
 	struct lwm2m_time_series_resource *cache_data;
-	struct ring_buf_index original_rb_get;
+	struct buf_ring_cursor original_rb_get;
 };
 
 struct lwm2m_cache_read_info {

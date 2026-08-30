@@ -603,6 +603,24 @@ extern void buf_ring_get_finish(struct buf_ring *rb, uint32_t n);
 		.tail = 0u,							\
 		.out = { { 0u, 0u }, 0u },					\
 	}
+
+/**
+ * @brief Stream mode: static initializer for an embedded buf_ring over
+ * a caller-provided buffer (T = 0, align = 0).
+ *
+ * @param buf Buffer of ping_size + pong_size bytes.
+ * @param ping_size Power of two, >= pong_size.
+ * @param pong_size Power of two.
+ */
+#define BUF_RING_STREAM_INIT(buf, ping_size, pong_size)			\
+	{									\
+		.in = { { 0u, 0u }, 0u },					\
+		.mem = { (buf), (buf) + (ping_size) },				\
+		.pow2_size = { (ping_size), (pong_size) },			\
+		.align = 0u,							\
+		.tail = 0u,							\
+		.out = { { 0u, 0u }, 0u },					\
+	}
 /** @endcond */
 
 #ifdef __cplusplus
