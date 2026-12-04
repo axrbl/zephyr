@@ -274,7 +274,7 @@
 				status = "disabled";
 			};
 
-			usb60clk: usb60clk {
+			usb60clk: u60clk {
 				compatible = "renesas,ra-cgc-pclk";
 				#clock-cells = <2>;
 				status = "disabled";
