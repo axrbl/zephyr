@@ -23,7 +23,6 @@ LOG_MODULE_REGISTER(mdm_receiver, CONFIG_MODEM_LOG_LEVEL);
 #include "modem_receiver.h"
 
 #define MAX_MDM_CTX	CONFIG_MODEM_RECEIVER_MAX_CONTEXTS
-#define MAX_READ_SIZE	128
 
 static struct mdm_receiver_context *contexts[MAX_MDM_CTX];
 
@@ -105,8 +104,9 @@ static void mdm_receiver_flush(struct mdm_receiver_context *ctx)
 static void mdm_receiver_isr(const struct device *uart_dev, void *user_data)
 {
 	struct mdm_receiver_context *ctx;
-	int rx, ret;
-	static uint8_t read_buf[MAX_READ_SIZE];
+	uint8_t *data;
+	uint32_t avail;
+	int rx;
 
 	ARG_UNUSED(user_data);
 
@@ -124,19 +124,21 @@ static void mdm_receiver_isr(const struct device *uart_dev, void *user_data)
 			break;
 		}
 
-		rx = uart_fifo_read(ctx->uart_dev, read_buf, sizeof(read_buf));
-		if (rx > 0) {
-			ret = ring_buf_put(&ctx->rx_rb, read_buf, rx);
-			if (ret != rx) {
-				LOG_ERR("Rx buffer doesn't have enough space. "
-						"Bytes pending: %d, written: %d",
-						rx, ret);
-				mdm_receiver_flush(ctx);
-				k_sem_give(&ctx->rx_sem);
-				break;
-			}
+		avail = ring_buf_put_ptr(&ctx->rx_rb, &data, 0);
+		if (avail == 0U) {
+			LOG_ERR("Rx buffer doesn't have enough space");
+			mdm_receiver_flush(ctx);
 			k_sem_give(&ctx->rx_sem);
+			break;
 		}
+
+		rx = uart_fifo_read(ctx->uart_dev, data, (int)avail);
+		if (rx <= 0) {
+			break;
+		}
+
+		ring_buf_commit(&ctx->rx_rb, (size_t)rx);
+		k_sem_give(&ctx->rx_sem);
 	}
 }
 
