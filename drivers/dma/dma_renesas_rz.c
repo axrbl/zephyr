@@ -9,9 +9,7 @@
 #include <zephyr/logging/log.h>
 #include "dma_renesas_rz.h"
 
-#ifdef CONFIG_CPU_CORTEX_A
 #include <zephyr/cache.h>
-#endif /* CONFIG_CPU_CORTEX_A */
 
 #ifdef CONFIG_USE_RZ_FSP_DMAC_B
 #include "r_dmac_b.h"
@@ -137,6 +135,56 @@ static int dma_channel_common_checks(const struct device *dev, uint32_t channel)
 	}
 
 	return 0;
+}
+
+/*
+ * The CPU cache and the DMA engine are not coherent, so the memory side of a
+ * transfer must be written back before the engine starts and invalidated
+ * afterwards when the engine wrote it. Only the memory side is touched: the
+ * peripheral side is register space and must never be operated on.
+ */
+static void dma_channel_cache_flush(const struct dma_channel_data *ch)
+{
+	transfer_info_t *p_info = ch->fsp_cfg.p_info;
+	size_t size = p_info->length;
+
+	if (size == 0U) {
+		return;
+	}
+
+	switch (ch->direction) {
+	case MEMORY_TO_MEMORY:
+		sys_cache_data_flush_range((void *)p_info->p_src, size);
+		sys_cache_data_invd_range((void *)p_info->p_dest, size);
+		break;
+	case MEMORY_TO_PERIPHERAL:
+		sys_cache_data_flush_range((void *)p_info->p_src, size);
+		break;
+	case PERIPHERAL_TO_MEMORY:
+		sys_cache_data_invd_range((void *)p_info->p_dest, size);
+		break;
+	default:
+		break;
+	}
+}
+
+static void dma_channel_cache_invalidate(const struct dma_channel_data *ch)
+{
+	transfer_info_t *p_info = ch->fsp_cfg.p_info;
+	size_t size = p_info->length;
+
+	if (size == 0U) {
+		return;
+	}
+
+	switch (ch->direction) {
+	case MEMORY_TO_MEMORY:
+	case PERIPHERAL_TO_MEMORY:
+		sys_cache_data_invd_range((void *)p_info->p_dest, size);
+		break;
+	default:
+		break;
+	}
 }
 
 static inline int dma_channel_config_check_parameters(const struct device *dev,
@@ -491,6 +539,9 @@ static int dma_renesas_rz_start(const struct device *dev, uint32_t channel)
 
 	p_extend = data->channels[channel].fsp_cfg.p_extend;
 
+	/* The engine must not start before the memory side is in RAM. */
+	dma_channel_cache_flush(&data->channels[channel]);
+
 	ret = config->fsp_api->enable(data->channels[channel].fsp_ctrl);
 
 	if (FSP_SUCCESS != (fsp_err_t)ret) {
@@ -498,14 +549,6 @@ static int dma_renesas_rz_start(const struct device *dev, uint32_t channel)
 			ret);
 		return -EIO;
 	}
-
-#ifdef CONFIG_CPU_CORTEX_A
-	/* Ensure cache coherency before starting DMA */
-	transfer_info_t *p_info = data->channels[channel].fsp_cfg.p_info;
-
-	sys_cache_data_flush_range((void *)p_info->p_src, p_info->length);
-	sys_cache_data_flush_range((void *)p_info->p_dest, p_info->length);
-#endif /* CONFIG_CPU_CORTEX_A */
 
 #if defined(CONFIG_CPU_CORTEX_M) || defined(CONFIG_CPU_CORTEX_A)
 	if (DMAC_TRIGGER_EVENT_SOFTWARE_TRIGGER == p_extend->activation_source) {
@@ -596,6 +639,8 @@ static int dma_renesas_rz_reload(const struct device *dev, uint32_t channel, uin
 	p_info->length = size;
 	p_info->p_src = (void const *volatile)src;
 	p_info->p_dest = (void *volatile)dst;
+
+	dma_channel_cache_flush(&data->channels[channel]);
 
 	ret = config->fsp_api->reconfigure(data->channels[channel].fsp_ctrl, p_info);
 
@@ -747,11 +792,7 @@ static void rz_dma_int_isr(void *arg)
 
 	dma_extended_cfg_t *p_extend = (dma_extended_cfg_t *)channel_data->fsp_cfg.p_extend;
 
-#ifdef CONFIG_CPU_CORTEX_A
-	transfer_info_t *p_info = channel_data->fsp_cfg.p_info;
-
-	sys_cache_data_invd_range((void *)p_info->p_dest, p_info->length);
-#endif /* CONFIG_CPU_CORTEX_A */
+	dma_channel_cache_invalidate(channel_data);
 
 	RZ_DMA_INT_ISR(p_extend->dmac_int_irq);
 }
