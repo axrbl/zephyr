@@ -67,6 +67,9 @@ static void osdp_uart_isr(const struct device *dev, void *user_data)
 {
 	size_t len;
 	uint8_t buf[64];
+	uint8_t *tx_data;
+	uint32_t tx_len;
+	int tx_ret;
 	struct osdp_device *p = user_data;
 
 	uart_irq_update(dev);
@@ -84,12 +87,20 @@ static void osdp_uart_isr(const struct device *dev, void *user_data)
 
 	if (uart_irq_tx_ready(dev) > 0) {
 		while (true) {
-			len = ring_buf_get(&p->tx_buf, buf, 1);
-			if (len <= 0) {
+			tx_len = ring_buf_get_ptr(&p->tx_buf, &tx_data, 0);
+			if (tx_len == 0U) {
 				uart_irq_tx_disable(dev);
 				break;
 			}
-			if (uart_fifo_fill(dev, buf, 1) <= 0) {
+
+			tx_ret = uart_fifo_fill(dev, tx_data, (int)tx_len);
+			if (tx_ret <= 0) {
+				break;
+			}
+
+			ring_buf_consume(&p->tx_buf, (size_t)tx_ret);
+
+			if ((uint32_t)tx_ret < tx_len) {
 				break;
 			}
 		}
