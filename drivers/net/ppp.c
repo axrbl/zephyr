@@ -1084,7 +1084,9 @@ static void ppp_uart_flush(const struct device *dev)
 static void ppp_uart_isr(const struct device *uart, void *user_data)
 {
 	struct ppp_driver_context *context = user_data;
-	int rx = 0, ret;
+	uint8_t *data;
+	uint32_t avail;
+	int rx;
 
 	/* get all of the data off UART as fast as we can */
 	uart_irq_update(uart);
@@ -1094,18 +1096,19 @@ static void ppp_uart_isr(const struct device *uart, void *user_data)
 	}
 
 	while (true) {
-		rx = uart_fifo_read(uart, context->buf, sizeof(context->buf));
+		avail = ring_buf_put_ptr(&context->rx_ringbuf, &data, 0);
+		if (avail == 0U) {
+			LOG_ERR("Rx buffer doesn't have enough space");
+			ppp_uart_flush(uart);
+			return;
+		}
+
+		rx = uart_fifo_read(uart, data, (int)avail);
 		if (rx <= 0) {
 			return;
 		}
 
-		ret = ring_buf_put(&context->rx_ringbuf, context->buf, rx);
-		if (ret < rx) {
-			LOG_ERR("Rx buffer doesn't have enough space. "
-				"Bytes pending: %d, written: %d",
-				rx, ret);
-			return;
-		}
+		ring_buf_commit(&context->rx_ringbuf, (size_t)rx);
 
 		k_work_submit_to_queue(&context->cb_workq, &context->cb_work);
 	}
