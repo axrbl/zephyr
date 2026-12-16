@@ -67,6 +67,7 @@ zephyr_library_sources_ifdef(CONFIG_COUNTER_RENESAS_RA_ULPT counter_renesas_ra_u
 zephyr_library_sources_ifdef(CONFIG_COUNTER_RENESAS_RZA2M_OSTM counter_renesas_rza2m_ostm.c)
 zephyr_library_sources_ifdef(CONFIG_COUNTER_RENESAS_RZ_CMTW counter_renesas_rz_cmtw.c)
 zephyr_library_sources_ifdef(CONFIG_COUNTER_RENESAS_RZ_GTM counter_renesas_rz_gtm.c)
+zephyr_library_sources_ifdef(CONFIG_COUNTER_ROCKCHIP_RK_TIMER counter_rockchip_timer.c)
 zephyr_library_sources_ifdef(CONFIG_COUNTER_RPI_PICO_PIT counter_rpi_pico_pit.c
                                                          counter_rpi_pico_pit_channel.c)
 zephyr_library_sources_ifdef(CONFIG_COUNTER_RTC_ESP32 counter_esp32_rtc.c)

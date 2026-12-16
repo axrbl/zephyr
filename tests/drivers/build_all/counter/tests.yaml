@@ -15,6 +15,9 @@ tests:
     platform_allow:
       - native_sim
       - native_sim/native/64
+  drivers.counter.build.rockchip:
+    platform_allow: rock_5b
+    extra_args: DTC_OVERLAY_FILE=rockchip.overlay
   drivers.counter.build.mcux_ctimer.capture:
     extra_configs:
       - CONFIG_COUNTER_CAPTURE=y

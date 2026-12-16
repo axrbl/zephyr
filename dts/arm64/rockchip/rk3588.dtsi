@@ -282,6 +282,14 @@
 		status = "okay";
 	};
 
+	timer0: timer@feae0000 {
+		compatible = "rockchip,rk3588-timer";
+		reg = <0xfeae0000 0x20>;
+		interrupts = <GIC_SPI 289 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		clock-frequency = <24000000>;
+		status = "disabled";
+	};
+
 	spi0: spi@feb00000 {
 		compatible = "rockchip,rk3588-spi";
 		reg = <0xfeb00000 0x1000>;

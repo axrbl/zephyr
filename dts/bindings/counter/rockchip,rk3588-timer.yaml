@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Process Mission
+# SPDX-License-Identifier: Apache-2.0
+
+title: Rockchip RK3588 bus timer
+
+description: |
+  Rockchip RK3588 "rk3288-style" bus timer. The hardware is a 32-bit
+  down-counter with a free-running reload mode and a one-shot mode.
+
+compatible: "rockchip,rk3588-timer"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clock-frequency:
+    type: int
+    required: true
+    description: |
+      Count clock (CLK_BUSTIMERx) frequency in Hz. The RK3588 bus timer root
+      clock is a 24 MHz / 100 MHz mux (default 24 MHz), so this should be
+      24000000 unless the clock tree is configured differently.
