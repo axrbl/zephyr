@@ -1,0 +1,182 @@
+# Copyright (c) 2025 Loki Nano Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+include: sensor-device.yaml
+
+description: |
+  Analog Devices ADXL356/ADXL357/ADXL357B Precision, Low Power, 3-Axis MEMS Accelerometers
+
+  Register definitions and bit fields are based on:
+  @ref ADXL356/ADXL357/ADXL357B Data Sheet Rev. D
+
+  @ref Table 16. Register Map (p41)
+
+  Example:
+  #include <zephyr/dt-bindings/sensor/adxl357.h>
+  spi0 {
+    adxl357: adxl357@0 {
+      ...
+      fifo-mode = <ADXL357_DT_ODR_HZ(1000)>;
+      ...
+    };
+  };
+
+properties:
+  odr:
+    type: int
+    default: 0x00 # ADXL357_DT_ODR_HZ(4000)
+    description: |
+          Accelerometer sampling frequency (ODR). Default is power on reset value.
+    enum:
+      - 0x00 # ADXL357_DT_ODR_HZ(4000)
+      - 0x01 # ADXL357_DT_ODR_HZ(2000)
+      - 0x02 # ADXL357_DT_ODR_HZ(1000)
+      - 0x03 # ADXL357_DT_ODR_HZ(500)
+      - 0x04 # ADXL357_DT_ODR_HZ(250)
+      - 0x05 # ADXL357_DT_ODR_HZ(125)
+      - 0x06 # ADXL357_DT_ODR_HZ(62p5)
+      - 0x07 # ADXL357_DT_ODR_HZ(31p25)
+      - 0x08 # ADXL357_DT_ODR_HZ(15p625)
+      - 0x09 # ADXL357_DT_ODR_HZ(7p8125)
+      - 0x0A # ADXL357_DT_ODR_HZ(3p906)
+
+  hpf-corner:
+    type: int
+    required: true
+    description: |
+      High-Pass Filter Corner Coefficient Setting
+      Corner Frequency = Coefficient × ODR
+    enum:
+      - 0x00 # ADXL357_DT_HPF_CORNER(NOT_APPLICABLE)
+      - 0x01 # ADXL357_DT_HPF_CORNER(247000_X_ODR)
+      - 0x02 # ADXL357_DT_HPF_CORNER(62084_X_ODR)
+      - 0x03 # ADXL357_DT_HPF_CORNER(15545_X_ODR)
+      - 0x04 # ADXL357_DT_HPF_CORNER(3862_X_ODR)
+      - 0x05 # ADXL357_DT_HPF_CORNER(954_X_ODR)
+      - 0x06 # ADXL357_DT_HPF_CORNER(238_X_ODR)
+
+  range:
+    type: int
+    required: true
+    description: |
+      Full-Scale Range Selection
+    enum:
+      - 0x01 # ADXL357_DT_RANGE_10G
+      - 0x02 # ADXL357_DT_RANGE_20G
+      - 0x03 # ADXL357_DT_RANGE_40G (ADXL357/357B only)
+
+  temperature-off:
+    type: int
+    default: 0 # ADXL357_DT_TEMP_OFF(NO)
+    description: |
+      Set to 1(YES) to disable temperature processing.
+    enum:
+      - 0 # ADXL357_DT_TEMP_OFF(NO)
+      - 1 # ADXL357_DT_TEMP_OFF(YES)
+
+  int1-gpios:
+    type: phandle-array
+    description: |
+      The INT1 signal.
+
+  int2-gpios:
+    type: phandle-array
+    description: |
+      The INT2 signal.
+
+  pin-int-active-polarity:
+    type: int
+    default: 0 # ADXL357_DT_INT_PIN_ACTIVE(LOW)
+    description: |
+      Interrupt Pin(INT1/INT2) Polarity
+    enum:
+      - 0 # ADXL357_DT_INT_PIN_ACTIVE(LOW)
+      - 1 # ADXL357_DT_INT_PIN_ACTIVE(HIGH)
+
+  drdy-gpios:
+    type: phandle-array
+    description: |
+      The DRDY(data-ready) signal.
+
+  int-map-drdy:
+    type: int
+    default: 0x00 # ADXL357_DT_INT_MAP(DRDY, NONE)
+    description: |
+      Map Data Ready Interrupt to INT1 |/& INT2 beside DRDY signal.
+    enum:
+      - 0x00 # ADXL357_DT_INT_MAP(DRDY, NONE)
+      - 0x01 # ADXL357_DT_INT_MAP(DRDY, INT1)
+      - 0x10 # ADXL357_DT_INT_MAP(DRDY, INT2)
+      - 0x11 # ADXL357_DT_INT_MAP(DRDY, INT12)
+
+  int-map-fifo-ths:
+    type: int
+    default: 0x02 # ADXL357_DT_INT_MAP(FIFO_THS, INT1)
+    description: |
+      Map FIFO Threshold (fifo cnt >= watermark) Interrupt to INT1 |/& INT2
+    enum:
+      - 0x00 # ADXL357_DT_INT_MAP(FIFO_THS, NONE)
+      - 0x02 # ADXL357_DT_INT_MAP(FIFO_THS, INT1)
+      - 0x20 # ADXL357_DT_INT_MAP(FIFO_THS, INT2)
+      - 0x22 # ADXL357_DT_INT_MAP(FIFO_THS, INT12)
+
+  fifo-watermark:
+    type: int
+    default: 36 # 4 samples, about 1/3 of 96 fifo deepth.
+    description: |
+      Specify the FIFO (samples) watermark level in fifo count.
+      minimum:  1
+      maximum: 95
+
+  int-map-fifo-ovr:
+    type: int
+    default: 0x00
+    description: |
+      Map FIFO Overflow Interrupt to INT1 |/& INT2
+    enum:
+      - 0x00 # ADXL357_DT_INT_MAP(FIFO_OVR, NONE)
+      - 0x04 # ADXL357_DT_INT_MAP(FIFO_OVR, INT1)
+      - 0x40 # ADXL357_DT_INT_MAP(FIFO_OVR, INT2)
+      - 0x44 # ADXL357_DT_INT_MAP(FIFO_OVR, INT12)
+
+  int-map-activity:
+    type: int
+    default: 0x80 # ADXL357_DT_INT_MAP(ACTIVITY, INT2)
+    description: |
+      Map Activity Interrupt to INT1 |/& INT2
+    enum:
+      - 0x00 # ADXL357_DT_INT_MAP(ACTIVITY, NONE)
+      - 0x08 # ADXL357_DT_INT_MAP(ACTIVITY, INT1)
+      - 0x80 # ADXL357_DT_INT_MAP(ACTIVITY, INT2)
+      - 0x88 # ADXL357_DT_INT_MAP(ACTIVITY, INT12)
+
+  activity-threshold:
+    type: int
+    default: 0
+    description: |
+      Activity-detection magnitude threshold (unsigned, 16-bit).
+      Unit: 1 LSB ≈ 3.8 µg @ ±10 g range.
+      eg: 26214 ≈ 100 mg
+      minimum: 0      # threshold disabled (power-on default)
+      maximum: 65536  # ?maximum but limited by range
+
+  activity-count:
+    type: int
+    default: 1
+    description: |
+      Consecutive samples above threshold needed to assert Activity.
+      minimum: 1
+      maximum: 255
+
+  activity-axis-mask:
+    type: int
+    default: 0x07
+    description: |
+      Which axes take part in Activity detection.
+      bit0 = X, bit1 = Y, bit2 = Z
+    enum:
+      - 0x00 # none
+      - 0x01 # X only
+      - 0x02 # Y only
+      - 0x04 # Z only
+      - 0x07 # X+Y+Z (default)

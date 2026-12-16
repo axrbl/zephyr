@@ -1,0 +1,6 @@
+shield:
+  name: eval_adxl357_ardz
+  full_name: ADXL357 Evaluation Shield
+  vendor: adi
+  supported_features:
+    - sensor

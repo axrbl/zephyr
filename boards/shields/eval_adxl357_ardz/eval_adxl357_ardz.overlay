@@ -1,0 +1,26 @@
+/*
+ * Copyright (c) 2024 Analog Devices, Inc.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/sensor/adxl357.h>
+
+&spi0 {
+	cs-gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi0_default>;
+	status = "okay";
+
+	adxl357_eval_adxl357_ardz: adxl357@0 {
+		compatible = "adi,adxl357";
+		reg = <0>;
+		spi-max-frequency = <DT_FREQ_M(1)>;
+		int1-gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
+		int2-gpios = <&gpio0 22 GPIO_ACTIVE_LOW>;
+		drdy-gpios = <&gpio0 20 GPIO_ACTIVE_HIGH>;
+		hpf-corner = <ADXL357_DT_HPF_CORNER(NOT_APPLICABLE)>;
+		range = <ADXL357_DT_RANGE(40G)>;
+		fifo-watermark = <72>;
+		status = "okay";
+	};
+};

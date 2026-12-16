@@ -1,0 +1,8 @@
+# Copyright (c) 2025 Loki Nano Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: ADXL357 3-axis low noise / drift / power accelerometer, accessed through SPI bus
+
+compatible: "adi,adxl357"
+
+include: ["spi-device.yaml", "adi,adxl357-common.yaml"]

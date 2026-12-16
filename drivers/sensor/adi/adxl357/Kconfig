@@ -1,0 +1,15 @@
+# ADXL357/357B Low-Noise, Low-Drift, 3-Axis MEMS Accelerometer
+# Copyright (c) 2025 Loki-Nano Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+config ADXL357
+	bool "ADXL357 (and compatible ADXL357B) Low-Noise Accelerometer"
+	default y
+	depends on DT_HAS_ADI_ADXL357_ENABLED
+	select I2C if $(dt_compat_on_bus,$(DT_COMPAT_ADI_ADXL357),i2c)
+	select SPI if $(dt_compat_on_bus,$(DT_COMPAT_ADI_ADXL357),spi)
+	help
+	  Enable driver for ADXL357 low-noise, low-drift, 3-axis digital
+	  accelerometers. The driver supports both I2C and SPI bus,
+	  programmable ±10g / ±20g / ±40g full-scale range and the built-in
+	  96-stage FIFO.

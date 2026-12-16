@@ -28,6 +28,12 @@ tests:
       - sensortile_box                  # lis2dw12, lsm6dso, iisdhhc
       - thingy53/nrf5340/cpuapp         # adxl362, bmi270
       - frdm_mcxw23                     # fxls8974
+  sample.sensor.accel_polling.adxl357:
+    build_only: true
+    extra_args:
+      - SHIELD="eval_adxl357_ardz"
+    platform_allow:
+      - rpi_pico
   sample.sensor.accel_polling.shields:
     build_only: true
     platform_allow:
