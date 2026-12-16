@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Process Mission
+# SPDX-License-Identifier: Apache-2.0
+
+title: Rockchip RK3588 inter-processor mailbox
+
+description: |
+  Rockchip RK3588 inter-processor mailbox doorbell device.
+
+compatible: "rockchip,rk3588-mailbox"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true

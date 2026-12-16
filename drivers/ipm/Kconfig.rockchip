@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Process Mission
+# SPDX-License-Identifier: Apache-2.0
+
+config IPM_ROCKCHIP_MAILBOX
+	bool "Rockchip RK3588 mailbox IPM driver"
+	default y
+	depends on DT_HAS_ROCKCHIP_RK3588_MAILBOX_ENABLED
+	help
+	  IPM driver for the Rockchip RK3588 inter-processor mailbox,
+	  a simple doorbell device used to signal a remote core.

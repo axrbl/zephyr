@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Process Mission
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  build_only: true
+  tags:
+    - drivers
+    - ipm
+
+tests:
+  drivers.ipm.rockchip.build:
+    platform_allow: rock_5b
+    extra_args: DTC_OVERLAY_FILE=rockchip.overlay
