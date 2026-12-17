@@ -26,7 +26,7 @@
  *   offset  size  field
  *   0       4     magic     LOG_RAM_MAGIC (0x314d524c; "LRM1" on little-endian)
  *   4       1     version   LOG_RAM_VERSION (3)
- *   5       1     format    LOG_OUTPUT_TEXT (text output in this version)
+ *   5       1     format    build-time selected LOG_OUTPUT_* output format
  *   6       2     reserved  zero
  *   8       4     size      data ring size in bytes (power of two)
  *   12      4     input     bytes ever written into the ring (wraps modulo 2^32)
@@ -34,8 +34,12 @@
  *   20      4     dropped   messages dropped by the logging core (deferred mode)
  *   24      size  data      power-of-two byte ring
  *
- * The data area holds the formatted text output byte stream as produced by
- * log_output; no record framing or length headers are added. The byte at
+ * `format` holds the build-time selected `LOG_OUTPUT_*` value from the standard
+ * backend output mode choice (text and dictionary output are the modes
+ * exercised by the tests; no runtime format switching is provided because the
+ * dump holds a single byte stream). The data area holds the formatted output
+ * byte stream as produced by log_output; no extra record framing or length
+ * headers are added. The byte at
  * absolute stream position `p` is at `data[p & (size - 1)]`. `input` counts
  * bytes appended to the ring and `output` counts bytes retired from its front:
  * when the ring is full the oldest bytes are discarded and `output` advances,
@@ -52,9 +56,18 @@
  * Ring-overwrite evictions discard bytes and advance `output`; they are not
  * counted in `dropped`.
  *
+ * In dictionary output mode the ring holds the binary dictionary message stream
+ * defined by log_output_dict.h. Decoding requires the matching
+ * log_dictionary.json database from the build and the dictionary log parser.
+ * Initialization appends LOG_DICT_BIN_SEP at the start of the stream (counted
+ * in `input`/`output` like any other bytes). Because the ring overwrites oldest
+ * bytes, the synchronization sequence can be overwritten after the ring wraps
+ * and the oldest retained byte can be in the middle of a binary message; the
+ * reader then needs a host-side extraction and resynchronization step.
+ *
  * The dump header layout and stream format are experimental and may change
- * while additional output formats (for example dictionary or compressed
- * message storage) are added.
+ * while additional output formats (for example compressed message storage)
+ * are added.
  *
  * The header and ring are initialized by init() and lazily on first use if
  * the backend is enabled without calling log_backend_init().
@@ -63,13 +76,15 @@
  *
  * Deferred mode: process() runs in the logging thread. log_output formats into
  * a static scratch buffer (never on the stack) and flushes chunks to ram_out().
- * Immediate mode: process() runs synchronously in the caller's context, and
- * log_output calls ram_out() one character at a time as it formats; no scratch
- * buffer is needed here. In both modes a short ring_lock protects the ring_buf
- * and header counters during input/output updates, without covering formatting.
- * A context switch during immediate-mode formatting can interleave output from
- * concurrent log calls, like other backends in immediate mode; users needing
- * atomic output can enable CONFIG_LOG_IMMEDIATE_CLEAN_OUTPUT.
+ * Immediate mode: process() runs synchronously in the caller's context; output
+ * goes through ram_out() without a scratch buffer (formatted text one
+ * character at a time, dictionary messages as header/package/data chunks). In
+ * both modes a short ring_lock protects the ring_buf and header counters during
+ * input/output updates, without covering formatting. A context switch during
+ * immediate-mode formatting can interleave output from concurrent log calls,
+ * like other backends in immediate mode; text output remains readable, but
+ * dictionary output needs serialized messages, so use deferred mode or enable
+ * CONFIG_LOG_IMMEDIATE_CLEAN_OUTPUT with dictionary output.
  */
 
 #include <stddef.h>
@@ -84,9 +99,11 @@
 #include <zephyr/logging/log_backend_std.h>
 #include <zephyr/logging/log_msg.h>
 #include <zephyr/logging/log_output.h>
+#include <zephyr/logging/log_output_dict.h>
 
 #define LOG_RAM_MAGIC   0x314d524cU /* "LRM1" */
 #define LOG_RAM_VERSION 3U
+#define LOG_RAM_FORMAT  ((uint8_t)CONFIG_LOG_BACKEND_RAM_OUTPUT_DEFAULT)
 
 /* Static log_output formatting buffer, used in deferred mode only. */
 #define LOG_RAM_OUT_BUF_SIZE 256U
@@ -101,7 +118,7 @@ BUILD_ASSERT(LOG_RAM_OUT_BUF_SIZE <= CONFIG_LOG_BACKEND_RAM_BUFFER_SIZE,
 struct log_backend_ram_dump_buffer {
 	uint32_t magic;      /**< LOG_RAM_MAGIC. */
 	uint8_t version;     /**< Header layout version (LOG_RAM_VERSION). */
-	uint8_t format;      /**< Stored output format (LOG_OUTPUT_TEXT here). */
+	uint8_t format;      /**< Stored build-time selected LOG_OUTPUT_* value. */
 	uint8_t reserved[2]; /**< Zero; room for future multi-core/block markers. */
 	uint32_t size;       /**< Data ring size in bytes (power of two). */
 	uint32_t input;      /**< Bytes ever written; wraps modulo 2^32. */
@@ -119,6 +136,10 @@ static struct k_spinlock ring_lock;
 
 #if !IS_ENABLED(CONFIG_LOG_MODE_IMMEDIATE)
 static uint8_t log_ram_out_buf[LOG_RAM_OUT_BUF_SIZE];
+#endif
+
+#if defined(CONFIG_LOG_BACKEND_RAM_OUTPUT_DICTIONARY)
+static const uint8_t log_ram_dict_sep[] = LOG_DICT_BIN_SEP;
 #endif
 
 /* Append raw output bytes; caller holds ring_lock and initialized the ring. */
@@ -152,7 +173,7 @@ static void ram_append_locked(const uint8_t *data, size_t len)
 static void ram_init_locked(void)
 {
 	log_backend_ram_dump.version = LOG_RAM_VERSION;
-	log_backend_ram_dump.format = LOG_OUTPUT_TEXT;
+	log_backend_ram_dump.format = LOG_RAM_FORMAT;
 	log_backend_ram_dump.reserved[0] = 0U;
 	log_backend_ram_dump.reserved[1] = 0U;
 	log_backend_ram_dump.size = CONFIG_LOG_BACKEND_RAM_BUFFER_SIZE;
@@ -160,6 +181,9 @@ static void ram_init_locked(void)
 	log_backend_ram_dump.output = 0U;
 	log_backend_ram_dump.dropped = 0U;
 	ring_buf_init(&ram_ring, CONFIG_LOG_BACKEND_RAM_BUFFER_SIZE, log_backend_ram_dump.data);
+#if defined(CONFIG_LOG_BACKEND_RAM_OUTPUT_DICTIONARY)
+	ram_append_locked(log_ram_dict_sep, sizeof(log_ram_dict_sep));
+#endif
 	log_backend_ram_dump.magic = LOG_RAM_MAGIC;
 }
 
@@ -270,7 +294,7 @@ static void process(const struct log_backend *const backend, union log_msg_gener
 
 	ARG_UNUSED(backend);
 
-	log_output_msg_process(&out, &msg_in->log, flags);
+	log_format_func_t_get(LOG_RAM_FORMAT)(&out, &msg_in->log, flags);
 }
 
 static const struct log_backend_api log_backend_ram_api = {

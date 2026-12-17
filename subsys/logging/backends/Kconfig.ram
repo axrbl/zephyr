@@ -11,7 +11,8 @@ config LOG_BACKEND_RAM
 	  afterwards with a debugger, a monitor or a host tool (see the dump header
 	  and byte stream format in log_backend_ram.c). This backend is experimental:
 	  the dump header layout and stream format may change as more output formats
-	  are added.
+	  are added. The output format (text or dictionary-based binary) is selected
+	  at build time through the backend output mode choice below.
 
 	  The UART backend drives the console UART device, so it needs
 	  CONFIG_UART_CONSOLE and there is nothing for a core that has no console of
@@ -22,8 +23,7 @@ config LOG_BACKEND_RAM
 	  The buffer is this backend's own, not the RAM console's (CONFIG_RAM_CONSOLE):
 	  that one belongs to printk, and mixing the two leaves a dump unable to tell
 	  which line came from where. No default - keeping logs in RAM is a deliberate
-	  choice. This backend currently captures the formatted text output byte
-	  stream; additional output formats are planned.
+	  choice. The backend captures the selected formatted output byte stream.
 
 	  This backend only captures logs. There is no runtime consumer or export
 	  interface yet: it is meant for crash dumps and for cores without a console
@@ -44,7 +44,11 @@ config LOG_BACKEND_RAM_BUFFER_SIZE
 	  bytes when it fills up, so this is how much recent history a dump can show
 	  - size it by "how much do I need to see around a crash", not by log
 	  volume. Sizes above 16384 need CONFIG_RING_BUFFER_LARGE, which also
-	  widens every ring_buf instance in the build.
+	  widens every ring_buf instance in the build. In dictionary output mode,
+	  the buffer starts with the dictionary synchronization sequence and holds
+	  binary dictionary messages; it can be decoded with the matching log
+	  dictionary database once the retained stream has been extracted and
+	  synchronized.
 
 config LOG_BACKEND_RAM_AUTOSTART
 	bool "Autostart the RAM backend"
@@ -55,5 +59,8 @@ config LOG_BACKEND_RAM_AUTOSTART
 	  log_backend_enable(); if log_backend_init() is skipped, the backend
 	  initializes lazily on first use.
 
+backend = RAM
+backend-str = ram
+source "subsys/logging/Kconfig.template.log_format_config"
 
 endif # LOG_BACKEND_RAM
