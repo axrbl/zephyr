@@ -22,3 +22,7 @@ tests:
     extra_configs:
       - CONFIG_LOG_MODE_DEFERRED=y
       - CONFIG_LOG_BACKEND_RAM_AUTOSTART=n
+  logging.backend.ram.retention.dictionary:
+    extra_configs:
+      - CONFIG_LOG_MODE_DEFERRED=y
+      - CONFIG_LOG_BACKEND_RAM_OUTPUT_DICTIONARY=y

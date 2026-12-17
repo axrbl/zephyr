@@ -13,12 +13,22 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/logging/log_backend.h>
 #include <zephyr/logging/log_output.h>
+#include <zephyr/logging/log_output_dict.h>
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/ztest.h>
 
 #define RAM_SIZE        CONFIG_LOG_BACKEND_RAM_BUFFER_SIZE
 #define LOG_RAM_MAGIC   0x314d524cU
 #define LOG_RAM_VERSION 3U
+
+#if defined(CONFIG_LOG_BACKEND_RAM_OUTPUT_DICTIONARY)
+#define RAM_OUTPUT_FORMAT LOG_OUTPUT_DICT
+static const uint8_t dict_sync[] = LOG_DICT_BIN_SEP;
+#define SYNC_LEN ARRAY_SIZE(dict_sync)
+#else
+#define RAM_OUTPUT_FORMAT LOG_OUTPUT_TEXT
+#define SYNC_LEN          0U
+#endif
 
 /* Internal symbols used by the test-only hooks in log_backend_ram.c. */
 struct log_backend_ram_dump_buffer {
@@ -52,14 +62,19 @@ ZTEST(log_backend_ram, test_dump_header)
 	zassert_equal(offsetof(struct log_backend_ram_dump_buffer, data), 24U);
 	zassert_equal(log_backend_ram_dump.magic, LOG_RAM_MAGIC);
 	zassert_equal(log_backend_ram_dump.version, LOG_RAM_VERSION);
-	zassert_equal(log_backend_ram_dump.format, LOG_OUTPUT_TEXT);
+	zassert_equal(log_backend_ram_dump.format, RAM_OUTPUT_FORMAT);
 	zassert_equal(log_backend_ram_dump.size, RAM_SIZE);
 	for (size_t i = 0; i < sizeof(log_backend_ram_dump.reserved); i++) {
 		zassert_equal(log_backend_ram_dump.reserved[i], 0U);
 	}
-	zassert_equal(log_backend_ram_dump.input, 0U);
+	zassert_equal(log_backend_ram_dump.input, SYNC_LEN);
 	zassert_equal(log_backend_ram_dump.output, 0U);
 	zassert_equal(log_backend_ram_dump.dropped, 0U);
+#if defined(CONFIG_LOG_BACKEND_RAM_OUTPUT_DICTIONARY)
+	for (size_t i = 0; i < SYNC_LEN; i++) {
+		zassert_equal(stream_byte(i), dict_sync[i]);
+	}
+#endif
 }
 
 ZTEST(log_backend_ram, test_overflow_drops_oldest_bytes)
@@ -73,7 +88,7 @@ ZTEST(log_backend_ram, test_overflow_drops_oldest_bytes)
 	log_backend_ram_test_reset();
 
 	log_backend_ram_test_commit(first, sizeof(first));
-	zassert_equal(log_backend_ram_dump.input, sizeof(first));
+	zassert_equal(log_backend_ram_dump.input, SYNC_LEN + sizeof(first));
 	zassert_equal(log_backend_ram_dump.output, 0U);
 
 	/*
@@ -82,17 +97,19 @@ ZTEST(log_backend_ram, test_overflow_drops_oldest_bytes)
 	 * 200 'B' bytes must read back contiguously across the ring wrap.
 	 */
 	log_backend_ram_test_commit(second, sizeof(second));
-	zassert_equal(log_backend_ram_dump.input, sizeof(first) + sizeof(second));
-	zassert_equal(log_backend_ram_dump.output, sizeof(first) + sizeof(second) - RAM_SIZE);
+	zassert_equal(log_backend_ram_dump.input, SYNC_LEN + sizeof(first) + sizeof(second));
+	zassert_equal(log_backend_ram_dump.output,
+		      SYNC_LEN + sizeof(first) + sizeof(second) - RAM_SIZE);
 	zassert_equal(log_backend_ram_dump.input - log_backend_ram_dump.output, RAM_SIZE);
 
-	for (size_t i = 0; i < sizeof(first) - 88U; i++) {
+	for (size_t i = 0; i < RAM_SIZE - sizeof(second); i++) {
 		zassert_equal(stream_byte(log_backend_ram_dump.output + i), 'A',
 			      "oldest retained byte changed at %zu", i);
 	}
 	for (size_t i = 0; i < sizeof(second); i++) {
-		zassert_equal(stream_byte(log_backend_ram_dump.output + 312U + i), 'B',
-			      "newest byte changed at %zu", i);
+		zassert_equal(
+			stream_byte(log_backend_ram_dump.output + RAM_SIZE - sizeof(second) + i),
+			'B', "newest byte changed at %zu", i);
 	}
 }
 
@@ -112,7 +129,7 @@ ZTEST(log_backend_ram, test_dropped_counter)
 		log_backend_dropped(backend, 7U);
 		zassert_equal(log_backend_ram_dump.dropped, 7U);
 	}
-	zassert_equal(log_backend_ram_dump.input, 0U);
+	zassert_equal(log_backend_ram_dump.input, SYNC_LEN);
 	zassert_equal(log_backend_ram_dump.output, 0U);
 }
 
@@ -128,8 +145,8 @@ ZTEST(log_backend_ram, test_submission_larger_than_ring)
 	log_backend_ram_test_reset();
 	log_backend_ram_test_commit(payload, sizeof(payload));
 
-	zassert_equal(log_backend_ram_dump.input, sizeof(payload));
-	zassert_equal(log_backend_ram_dump.output, dropped_bytes);
+	zassert_equal(log_backend_ram_dump.input, SYNC_LEN + sizeof(payload));
+	zassert_equal(log_backend_ram_dump.output, SYNC_LEN + dropped_bytes);
 	zassert_equal(log_backend_ram_dump.input - log_backend_ram_dump.output, RAM_SIZE);
 	for (size_t i = 0; i < RAM_SIZE; i++) {
 		zassert_equal(stream_byte(log_backend_ram_dump.output + i),
@@ -138,6 +155,24 @@ ZTEST(log_backend_ram, test_submission_larger_than_ring)
 	}
 }
 
+#if defined(CONFIG_LOG_BACKEND_RAM_OUTPUT_DICTIONARY)
+ZTEST(log_backend_ram, test_log_message_lands_in_ring)
+{
+	log_backend_ram_test_reset();
+	LOG_INF("ram backend end-to-end 42");
+	log_flush();
+
+	zassert_equal(log_backend_ram_dump.format, LOG_OUTPUT_DICT);
+	zassert_true(log_backend_ram_dump.input > SYNC_LEN,
+		     "dictionary message missing from ring");
+	zassert_equal(log_backend_ram_dump.output, 0U);
+	for (size_t i = 0; i < SYNC_LEN; i++) {
+		zassert_equal(stream_byte(i), dict_sync[i]);
+	}
+	zassert_equal(stream_byte(SYNC_LEN), MSG_NORMAL,
+		      "dictionary message header missing");
+}
+#else
 static bool ram_ring_contains(const char *needle)
 {
 	char text[RAM_SIZE + 1];
@@ -161,6 +196,7 @@ ZTEST(log_backend_ram, test_log_message_lands_in_ring)
 	zassert_true(ram_ring_contains("ram backend end-to-end 42"),
 		     "formatted log message missing from RAM ring");
 }
+#endif
 
 static void *log_backend_ram_test_setup(void)
 {
