@@ -37,7 +37,6 @@ LOG_MODULE_REGISTER(renesas_rz_qspi, CONFIG_FLASH_LOG_LEVEL);
 #define DATA_LENGTH_DEFAULT_BYTE (0U)
 #define ONE_BYTE                 (1U)
 #define TWO_BYTE                 (2U)
-#define THREE_BYTE               (3U)
 #define FOUR_BYTE                (4U)
 
 /* Default erase value */
@@ -138,7 +137,7 @@ static int qspi_flash_rz_read_jedec_id(const struct device *dev, uint8_t *id)
 		.data = 0,
 		.command_length = 1U,
 		.address_length = 0U,
-		.data_length = THREE_BYTE,
+		.data_length = SPI_NOR_MAX_ID_LEN,
 		.dummy_cycles = 0U,
 	};
 
@@ -152,7 +151,7 @@ static int qspi_flash_rz_read_jedec_id(const struct device *dev, uint8_t *id)
 	}
 
 	/* Get flash device ID */
-	memcpy(id, &trans.data, sizeof(trans.data));
+	memcpy(id, &trans.data, SPI_NOR_MAX_ID_LEN);
 	release_device(dev);
 
 	return ret;
